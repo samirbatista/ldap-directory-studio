@@ -36,20 +36,20 @@ struct ConnectionsSidebar: View {
         }
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 4) {
-                Button { model.newConnection() } label: { Image(systemName: "plus") }
+                Button { model.newConnection() } label: { Label("Nova conexão", systemImage: "plus").labelStyle(.iconOnly).iconHitArea() }
                     .help("Nova conexão")
                 Button {
                     if let id = model.selectedConnectionID, let c = model.store.connections.first(where: { $0.id == id }) {
                         confirmDelete = c
                     }
-                } label: { Image(systemName: "minus") }
+                } label: { Label("Remover conexão", systemImage: "minus").labelStyle(.iconOnly).iconHitArea() }
                     .disabled(model.selectedConnectionID == nil)
                     .help("Remover conexão")
                 Button {
                     if let id = model.selectedConnectionID, let c = model.store.connections.first(where: { $0.id == id }) {
                         model.editing = c
                     }
-                } label: { Image(systemName: "pencil") }
+                } label: { Label("Editar conexão", systemImage: "pencil").labelStyle(.iconOnly).iconHitArea() }
                     .disabled(model.selectedConnectionID == nil)
                     .help("Editar conexão")
                 Spacer()

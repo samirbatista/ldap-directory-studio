@@ -50,10 +50,25 @@ struct OpenLDAPAccessEditor: View {
         return databases.first { $0.isFrontend }?.rules ?? []
     }
     private var allIssues: [SchemaIssue] { rules.flatMap { OpenLDAPAccess.issues($0) } }
+    private var lost: [OpenLDAPAccessSimulator.Capability] {
+        guard let db = database, dirty, !db.isConfig, !db.isFrontend else { return [] }
+        return OpenLDAPAccessSimulator.lostCapabilities(old: db.rules, new: rules, frontend: frontendRules,
+                                                        rootDN: db.rootDN, suffix: db.suffixes.first ?? "")
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if !lost.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(lost, id: \.self) { c in
+                        Label("Esta alteração impede \(c.description).", systemImage: "exclamationmark.triangle.fill")
+                    }
+                }
+                .font(.callout).foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.bottom, 6)
+            }
             Divider()
             if let loadError {
                 ContentUnavailableView {
@@ -63,8 +78,8 @@ struct OpenLDAPAccessEditor: View {
                 }
             } else {
                 HSplitView {
-                    ruleList.frame(minWidth: 260, idealWidth: 320, maxWidth: 460)
-                    detail.frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                    ruleList.frame(minWidth: 220, idealWidth: 300, maxWidth: 460)
+                    detail.frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -83,7 +98,8 @@ struct OpenLDAPAccessEditor: View {
             Picker("Banco", selection: $databaseDN) {
                 ForEach(databases) { db in Text(db.label).tag(db.dn) }
             }
-            .frame(maxWidth: 380)
+            .frame(minWidth: 160, maxWidth: 380)
+            .layoutPriority(-1)
             .disabled(loading)
             .onChange(of: databaseDN) { _, _ in resetFromDatabase() }
             if loading { ProgressView().controlSize(.small) }
@@ -92,10 +108,13 @@ struct OpenLDAPAccessEditor: View {
                     .foregroundStyle(.orange).font(.caption).help(db.parseErrors.joined(separator: "\n"))
             }
             Spacer()
-            if dirty { Text("Alterações não gravadas").font(.caption).foregroundStyle(.orange) }
-            Button("Ver LDIF") { showLDIF = true }.disabled(!dirty)
-            Button("Descartar") { resetFromDatabase() }.disabled(!dirty)
+            if dirty {
+                Image(systemName: "circle.fill").font(.caption2).foregroundStyle(.orange).help("Alterações não gravadas")
+            }
+            Button("Ver LDIF") { showLDIF = true }.disabled(!dirty).fixedSize()
+            Button("Descartar") { resetFromDatabase() }.disabled(!dirty).fixedSize()
             Button("Gravar…") { confirmSave = true }
+                .fixedSize()
                 .buttonStyle(.borderedProminent)
                 .disabled(!dirty || allIssues.contains { $0.severity == .error } || database?.parseErrors.isEmpty == false)
                 .help(database?.parseErrors.isEmpty == false ? "Há regras que o editor não reconhece; grave pelo LDIF para não perdê-las." : "")
@@ -123,12 +142,12 @@ struct OpenLDAPAccessEditor: View {
             }
             Divider()
             HStack(spacing: 4) {
-                Button { addRule() } label: { Image(systemName: "plus") }.help("Nova regra")
-                Button { duplicate() } label: { Image(systemName: "plus.square.on.square") }.help("Duplicar").disabled(selection == nil)
-                Button { removeSelected() } label: { Image(systemName: "minus") }.help("Remover").disabled(selection == nil)
+                Button { addRule() } label: { Label("Nova regra", systemImage: "plus").labelStyle(.iconOnly).iconHitArea() }.help("Nova regra")
+                Button { duplicate() } label: { Label("Duplicar regra", systemImage: "plus.square.on.square").labelStyle(.iconOnly).iconHitArea() }.help("Duplicar").disabled(selection == nil)
+                Button { removeSelected() } label: { Label("Remover regra", systemImage: "minus").labelStyle(.iconOnly).iconHitArea() }.help("Remover").disabled(selection == nil)
                 Spacer()
-                Button { move(-1) } label: { Image(systemName: "arrow.up") }.help("Subir (avaliada antes)").disabled(!canMove(-1))
-                Button { move(1) } label: { Image(systemName: "arrow.down") }.help("Descer").disabled(!canMove(1))
+                Button { move(-1) } label: { Label("Subir regra", systemImage: "arrow.up").labelStyle(.iconOnly).iconHitArea() }.help("Subir (avaliada antes)").disabled(!canMove(-1))
+                Button { move(1) } label: { Label("Descer regra", systemImage: "arrow.down").labelStyle(.iconOnly).iconHitArea() }.help("Descer").disabled(!canMove(1))
             }
             .buttonStyle(.borderless)
             .padding(8)
@@ -162,6 +181,9 @@ struct OpenLDAPAccessEditor: View {
 
     private var saveWarning: String {
         var parts = ["As \(rules.count) regras de \(database?.dn ?? "") serão substituídas e passam a valer imediatamente."]
+        if !lost.isEmpty {
+            parts.append("Simulação — esta alteração impede: " + lost.map(\.description).joined(separator: "; ") + ".")
+        }
         if database?.isConfig == true {
             parts.append("Atenção: este é o banco cn=config. Uma regra errada pode impedir você (e o editor) de alterar a configuração; o rootDN do cn=config e o acesso local via ldapi/EXTERNAL continuam funcionando.")
         }
@@ -264,9 +286,10 @@ struct AccessRuleForm: View {
             Section("Alvo (to)") {
                 Picker("Entradas", selection: dnStyle) {
                     Text("Qualquer entrada").tag(AccessDNStyle?.none)
-                    ForEach(AccessDNStyle.allCases) { s in Text("\(s.rawValue) — \(s.label)").tag(Optional(s)) }
+                    ForEach(AccessDNStyle.allCases) { s in Text(s.rawValue).tag(Optional(s)) }
                 }
-                if rule.what.dnStyle != nil {
+                if let s = rule.what.dnStyle {
+                    Text(s.label).font(.caption).foregroundStyle(.secondary)
                     TextField("DN", text: $rule.what.dn, prompt: Text("ou=People,dc=exemplo,dc=com")).font(.body.monospaced())
                 }
                 TextField("Filtro", text: $rule.what.filter, prompt: Text("opcional, ex.: (objectClass=person)"))
@@ -450,15 +473,20 @@ struct DSACIEditor: View {
                 Image(systemName: "doc.text.magnifyingglass").foregroundStyle(.secondary)
                 TextField("Entrada com ACIs", text: $entryDN).textFieldStyle(.roundedBorder).font(.callout.monospaced())
                     .onSubmit { Task { await load() } }
-                Button("Carregar") { Task { await load() } }
+                    .frame(minWidth: 160)
+                    .layoutPriority(-1)
+                Button("Carregar") { Task { await load() } }.fixedSize()
                 if let s = session.selectedDN, s != entryDN {
-                    Button("Usar selecionada") { entryDN = s; Task { await load() } }
+                    Button("Usar selecionada") { entryDN = s; Task { await load() } }.fixedSize()
                 }
                 if loading { ProgressView().controlSize(.small) }
                 Spacer()
-                if dirty { Text("Alterações não gravadas").font(.caption).foregroundStyle(.orange) }
-                Button("Descartar") { Task { await load() } }.disabled(!dirty)
-                Button("Gravar…") { confirmSave = true }.buttonStyle(.borderedProminent).disabled(!dirty || hasErrors || !unparsed.isEmpty)
+                if dirty {
+                    Image(systemName: "circle.fill").font(.caption2).foregroundStyle(.orange).help("Alterações não gravadas")
+                }
+                Button("Descartar") { Task { await load() } }.disabled(!dirty).fixedSize()
+                Button("Gravar…") { confirmSave = true }.buttonStyle(.borderedProminent).fixedSize()
+                    .disabled(!dirty || hasErrors || !unparsed.isEmpty)
             }
             .padding(10)
             if !unparsed.isEmpty {
@@ -486,14 +514,14 @@ struct DSACIEditor: View {
                     }
                     Divider()
                     HStack {
-                        Button { add() } label: { Image(systemName: "plus") }.help("Nova ACI")
-                        Button { acis.removeAll { $0.id == selection }; selection = acis.first?.id } label: { Image(systemName: "minus") }
+                        Button { add() } label: { Label("Nova ACI", systemImage: "plus").labelStyle(.iconOnly).iconHitArea() }.help("Nova ACI")
+                        Button { acis.removeAll { $0.id == selection }; selection = acis.first?.id } label: { Label("Remover ACI", systemImage: "minus").labelStyle(.iconOnly).iconHitArea() }
                             .disabled(selection == nil)
                         Spacer()
                     }
                     .buttonStyle(.borderless).padding(8)
                 }
-                .frame(minWidth: 240, idealWidth: 300, maxWidth: 420)
+                .frame(minWidth: 200, idealWidth: 260, maxWidth: 420)
 
                 VSplitView {
                     if let i = acis.firstIndex(where: { $0.id == selection }) {
@@ -503,7 +531,7 @@ struct DSACIEditor: View {
                     }
                     effectiveRights.frame(minHeight: 160, idealHeight: 220)
                 }
-                .frame(minWidth: 420, maxWidth: .infinity)
+                .frame(minWidth: 360, maxWidth: .infinity)
             }
         }
         .task {
@@ -616,14 +644,20 @@ struct DSACIForm: View {
             }
             Section("Alvos") {
                 ForEach($aci.targets) { $t in
-                    HStack {
-                        Picker("", selection: $t.keyword) {
-                            ForEach(DSACITarget.Keyword.allCases) { Text($0.label).tag($0) }
-                        }.labelsHidden().frame(width: 210)
-                        Picker("", selection: $t.negated) { Text("=").tag(false); Text("!=").tag(true) }
-                            .labelsHidden().frame(width: 60)
-                        TextField("valor", text: $t.value, prompt: Text(prompt(t.keyword))).font(.body.monospaced())
-                        Button { aci.targets.removeAll { $0.id == t.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Picker("", selection: $t.keyword) {
+                                ForEach(DSACITarget.Keyword.allCases) { Text($0.label).tag($0) }
+                            }.labelsHidden().fixedSize()
+                            Picker("", selection: $t.negated) { Text("=").tag(false); Text("!=").tag(true) }
+                                .labelsHidden().fixedSize()
+                            Spacer()
+                            Button { aci.targets.removeAll { $0.id == t.id } } label: {
+                                Label("Remover alvo", systemImage: "minus.circle").labelStyle(.iconOnly)
+                            }.buttonStyle(.borderless)
+                        }
+                        TextField("", text: $t.value, prompt: Text(prompt(t.keyword)), axis: .vertical)
+                            .labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced()).lineLimit(1...3)
                     }
                 }
                 Button("Adicionar alvo") { aci.targets.append(DSACITarget(.targetattr, "*")) }
@@ -651,14 +685,20 @@ struct DSACIForm: View {
                             Text("Expressão complexa: editada como texto.").font(.caption).foregroundStyle(.secondary)
                         } else {
                             ForEach($p.conditions) { $c in
-                                HStack {
-                                    Picker("", selection: $c.keyword) {
-                                        ForEach(DSBindCondition.Keyword.allCases) { Text($0.label).tag($0) }
-                                    }.labelsHidden().frame(width: 190)
-                                    Picker("", selection: $c.op) { ForEach(Self.ops, id: \.self) { Text($0).tag($0) } }
-                                        .labelsHidden().frame(width: 60)
-                                    TextField("valor", text: $c.value, prompt: Text(bindPrompt(c.keyword))).font(.body.monospaced())
-                                    Button { p.conditions.removeAll { $0.id == c.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Picker("", selection: $c.keyword) {
+                                            ForEach(DSBindCondition.Keyword.allCases) { Text($0.label).tag($0) }
+                                        }.labelsHidden().fixedSize()
+                                        Picker("", selection: $c.op) { ForEach(Self.ops, id: \.self) { Text($0).tag($0) } }
+                                            .labelsHidden().fixedSize()
+                                        Spacer()
+                                        Button { p.conditions.removeAll { $0.id == c.id } } label: {
+                                            Label("Remover condição", systemImage: "minus.circle").labelStyle(.iconOnly)
+                                        }.buttonStyle(.borderless)
+                                    }
+                                    TextField("", text: $c.value, prompt: Text(bindPrompt(c.keyword)))
+                                        .labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced())
                                 }
                             }
                             HStack {

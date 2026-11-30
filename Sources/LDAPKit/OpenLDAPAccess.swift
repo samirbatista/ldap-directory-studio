@@ -462,6 +462,36 @@ public enum OpenLDAPAccessSimulator {
         }
     }
 
+    /// Capacidades básicas que uma alteração pode tirar sem querer (comparando antes × depois).
+    public struct Capability: Sendable, Hashable {
+        public let description: String
+        public let request: Request
+        public let level: String
+        public static func == (a: Capability, b: Capability) -> Bool { a.description == b.description }
+        public func hash(into h: inout Hasher) { h.combine(description) }
+    }
+
+    public static func basicCapabilities(suffix: String) -> [Capability] {
+        let user = "uid=exemplo" + (suffix.isEmpty ? "" : "," + suffix)
+        return [
+            Capability(description: "usuários autenticarem (bind) com a senha — anônimo precisa de auth em userPassword",
+                       request: Request(targetDN: user, attribute: "userPassword", requesterDN: nil), level: "auth"),
+            Capability(description: "um usuário ler a própria entrada",
+                       request: Request(targetDN: user, attribute: "cn", requesterDN: user), level: "read"),
+            Capability(description: "um usuário trocar a própria senha",
+                       request: Request(targetDN: user, attribute: "userPassword", requesterDN: user), level: "write"),
+        ]
+    }
+
+    /// Capacidades que existiam com `old` e deixam de existir com `new`.
+    public static func lostCapabilities(old: [AccessRule], new: [AccessRule], frontend: [AccessRule] = [],
+                                        rootDN: String? = nil, suffix: String) -> [Capability] {
+        basicCapabilities(suffix: suffix).filter { cap in
+            evaluate(old, frontend: frontend, rootDN: rootDN, request: cap.request).allows(cap.level)
+                && !evaluate(new, frontend: frontend, rootDN: rootDN, request: cap.request).allows(cap.level)
+        }
+    }
+
     public static func evaluate(_ rules: [AccessRule], frontend: [AccessRule] = [], rootDN: String? = nil,
                                 request: Request) -> Decision {
         if let root = rootDN, let req = request.requesterDN, norm(root) == norm(req) {
@@ -524,7 +554,13 @@ public enum OpenLDAPAccessSimulator {
                     if !match { break }
                 }
                 guard match else { continue }
-                steps.append(Step(ruleIndex: ri, clauseIndex: ci, note: "quem corresponde → \(c.access.isEmpty ? "none" : c.access)"))
+                let effect: String
+                switch c.control ?? .stop {
+                case .stop: effect = c.access.isEmpty ? "none" : c.access
+                case .continue: effect = "\(c.access.isEmpty ? "none" : c.access), continua nas próximas cláusulas (continue)"
+                case .break: effect = "segue para a próxima regra (break)"
+                }
+                steps.append(Step(ruleIndex: ri, clauseIndex: ci, note: "quem corresponde → \(effect)"))
                 switch c.control ?? .stop {
                 case .stop:
                     return Decision(access: c.access.isEmpty ? "none" : c.access, steps: steps, uncertainties: uncertain, rootDN: false)

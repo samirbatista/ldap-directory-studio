@@ -87,6 +87,28 @@ import Testing
         #expect(OpenLDAPAccessSimulator.evaluate([], frontend: frontend, request: .init(targetDN: "", attribute: "entry", requesterDN: nil)).access == "read")
     }
 
+    @Test func detectsLostAuthentication() throws {
+        // Cenário encontrado no teste visual: uma regra ampla antes da regra de userPassword bloqueia o bind.
+        let old = try real[0...2].map { try OpenLDAPAccess.parse($0) }
+        var new = old
+        new.insert(try OpenLDAPAccess.parse("to dn.subtree=\"dc=example,dc=org\" by users read by * none"), at: 1)
+        let lost = OpenLDAPAccessSimulator.lostCapabilities(old: old, new: new, suffix: "dc=example,dc=org")
+        #expect(lost.contains { $0.description.contains("autenticarem") })
+        #expect(lost.contains { $0.description.contains("trocar a própria senha") })
+        #expect(OpenLDAPAccessSimulator.lostCapabilities(old: old, new: old, suffix: "dc=example,dc=org").isEmpty)
+        // Com "by anonymous auth" antes, o bind continua funcionando.
+        var fixed = old
+        fixed.insert(try OpenLDAPAccess.parse("to dn.subtree=\"dc=example,dc=org\" attrs=cn,sn by users read by * break"), at: 1)
+        #expect(!OpenLDAPAccessSimulator.lostCapabilities(old: old, new: fixed, suffix: "dc=example,dc=org")
+            .contains { $0.description.contains("autenticarem") })
+    }
+
+    @Test func breakStepIsDescribed() throws {
+        let rules = try real[0...2].map { try OpenLDAPAccess.parse($0) }
+        let d = OpenLDAPAccessSimulator.evaluate(rules, request: .init(targetDN: "dc=example,dc=org", attribute: "entry", requesterDN: nil))
+        #expect(d.steps.contains { $0.note.contains("break") })
+    }
+
     @Test func privileges() {
         #expect(OpenLDAPAccessSimulator.allows("=rsc", "read"))
         #expect(!OpenLDAPAccessSimulator.allows("=rsc", "write"))

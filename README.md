@@ -106,14 +106,19 @@ A aba **Acesso** se adapta ao servidor:
   uma entrada/atributo/usuário, qual regra e qual `by` decidem e o acesso resultante — sem gravar
   nada. Ele segue `slapd.access(5)` (rootDN, frontend depois do banco, `by * none` implícito) e
   avisa quando a decisão depende de algo que só o servidor avalia (filtro, grupo, set, ssf).
-  Antes de gravar, o app avisa se a mudança tira o seu próprio acesso — em especial no banco
-  `cn=config`. Os testes conferem o simulador contra o comportamento real do slapd.
+  Antes de gravar, o app compara as regras antigas e novas no simulador e avisa se a mudança
+  impede usuários de autenticar (anônimo sem `auth` em `userPassword`), de ler a própria entrada ou
+  de trocar a própria senha, e se tira o seu próprio acesso — em especial no banco `cn=config`. Os testes conferem o simulador contra o comportamento real do slapd.
 - **389-DS / Red Hat DS / Oracle DSEE (`aci`)** — escolha a entrada e edite suas ACIs: alvos
   (`target`, `targetattr`, `targetfilter`, `targetscope`…, com `=`/`!=`), permissões
   `allow`/`deny` com os direitos e bind rules (`userdn`, `groupdn`, `roledn`, `userattr`, `ip`,
   `dns`, `authmethod`, `ssf`, dia/horário) unidas por `and`/`or`; expressões mais complexas são
   editadas como texto. **Direitos efetivos** usa o controle Get Effective Rights para mostrar o
   que um usuário (ou anônimo) pode fazer na entrada e em cada atributo, calculado pelo servidor.
+
+![Editor de ACI do OpenLDAP com aviso de bloqueio de bind](docs/screenshot-aci-openldap.jpg)
+
+![Editor de ACI do 389-DS com direitos efetivos](docs/screenshot-aci-389.jpg)
 
 Regras/ACIs que o editor não reconhece bloqueiam a gravação daquela entrada (para não serem
 perdidas) e continuam editáveis pelo LDIF. O formato `ACIItem` do ApacheDS não é suportado.
