@@ -1,18 +1,38 @@
+import AppKit
 import LDAPKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+/// Pedido para abrir o editor de schema.
+struct SchemaEditorRequest: Identifiable {
+    let id = UUID()
+    let kind: SchemaElementKind
+    /// Elemento existente (editar ou duplicar); nil = novo.
+    let original: SchemaDefinition?
+    let duplicate: Bool
+}
 
 struct SchemaBrowserView: View {
-    let schema: LDAPSchema
+    @Bindable var session: BrowserSession
+    private var schema: LDAPSchema { session.schema }
 
     enum Kind: String, CaseIterable, Identifiable {
         case objectClasses = "Object classes", attributeTypes = "Tipos de atributo"
         case syntaxes = "Sintaxes", matchingRules = "Regras de comparação"
         var id: String { rawValue }
+        var elementKind: SchemaElementKind? {
+            switch self {
+            case .objectClasses: return .objectClass
+            case .attributeTypes: return .attributeType
+            default: return nil
+            }
+        }
     }
 
     @ViewState private var kind: Kind = .objectClasses
     @ViewState private var query = ""
     @ViewState private var selection: SchemaDefinition.ID? = nil
+    @ViewState private var editor: SchemaEditorRequest? = nil
 
     private var items: [SchemaDefinition] {
         let all: [SchemaDefinition]
@@ -29,47 +49,113 @@ struct SchemaBrowserView: View {
         }
     }
 
-    var body: some View {
-        if schema.isEmpty {
-            ContentUnavailableView("Schema indisponível", systemImage: "list.bullet.rectangle",
-                                   description: Text("O servidor não publicou o subschemaSubentry ou o usuário não tem permissão de leitura."))
-        } else {
-            HSplitView {
-                VStack(spacing: 8) {
-                    Picker("", selection: $kind) {
-                        ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .labelsHidden()
-                    TextField("Filtrar por nome, OID ou descrição", text: $query)
-                        .textFieldStyle(.roundedBorder)
-                    List(items, selection: $selection) { d in
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(d.names.isEmpty ? (d.desc ?? d.oid) : d.name)
-                            Text(d.oid).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        }
-                        .tag(d.id)
-                    }
-                    Text("\(items.count) itens").font(.caption).foregroundStyle(.secondary)
-                }
-                .padding(10)
-                .frame(minWidth: 240, idealWidth: 280, maxWidth: 400)
+    private var selected: SchemaDefinition? {
+        selection.flatMap { id in items.first { $0.id == id } ?? find(id) }
+    }
 
-                Group {
-                    if let id = selection, let d = items.first(where: { $0.id == id }) ?? find(id) {
-                        SchemaDetail(def: d, kind: kind, schema: schema) { name, k in
-                            kind = k
-                            query = ""
-                            let target = k == .objectClasses ? schema.objectClass(name) : schema.attributeType(name)
-                            selection = target?.id
-                        }
-                    } else {
-                        ContentUnavailableView("Selecione um item", systemImage: "info.circle")
+    var body: some View {
+        Group {
+            if schema.isEmpty {
+                ContentUnavailableView("Schema indisponível", systemImage: "list.bullet.rectangle",
+                                       description: Text("O servidor não publicou o subschemaSubentry ou o usuário não tem permissão de leitura."))
+            } else {
+                browser
+            }
+        }
+        .toolbar { toolbar }
+        .sheet(item: $editor) { req in
+            SchemaElementEditor(session: session, request: req) { saved in
+                // Seleciona o elemento gravado.
+                kind = saved.kind == .attributeType ? .attributeTypes : .objectClasses
+                query = ""
+                let target = saved.kind == .attributeType ? schema.attributeType(saved.oid) : schema.objectClass(saved.oid)
+                selection = target?.id
+            }
+        }
+    }
+
+    private var browser: some View {
+        HSplitView {
+            VStack(spacing: 8) {
+                Picker("", selection: $kind) {
+                    ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden()
+                TextField("Filtrar por nome, OID ou descrição", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                List(items, selection: $selection) { d in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(d.names.isEmpty ? (d.desc ?? d.oid) : d.name)
+                        Text(d.oid).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    .tag(d.id)
+                }
+                .contextMenu(forSelectionType: SchemaDefinition.ID.self) { ids in
+                    if let id = ids.first, let d = items.first(where: { $0.id == id }), let ek = kind.elementKind {
+                        Button("Editar…") { editor = SchemaEditorRequest(kind: ek, original: d, duplicate: false) }
+                        Button("Duplicar como novo…") { editor = SchemaEditorRequest(kind: ek, original: d, duplicate: true) }
+                        Divider()
+                        Button("Copiar definição") { copy(d.raw) }
+                        Button("Copiar no formato .schema") { copy(SchemaExport.openLDAPSchemaFile([draft(d, ek)])) }
+                    }
+                } primaryAction: { ids in
+                    if let id = ids.first, let d = items.first(where: { $0.id == id }), let ek = kind.elementKind {
+                        editor = SchemaEditorRequest(kind: ek, original: d, duplicate: false)
                     }
                 }
-                .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+                Text("\(items.count) itens").font(.caption).foregroundStyle(.secondary)
             }
-            .onChange(of: kind) { _, _ in selection = nil }
+            .padding(10)
+            .frame(minWidth: 240, idealWidth: 280, maxWidth: 400)
+
+            Group {
+                if let d = selected {
+                    SchemaDetail(def: d, kind: kind, schema: schema) { name, k in
+                        kind = k
+                        query = ""
+                        let target = k == .objectClasses ? schema.objectClass(name) : schema.attributeType(name)
+                        selection = target?.id
+                    }
+                } else {
+                    ContentUnavailableView("Selecione um item", systemImage: "info.circle",
+                                           description: Text("Use + para criar um tipo de atributo ou uma object class."))
+                }
+            }
+            .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onChange(of: kind) { _, _ in selection = nil }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItemGroup {
+            Menu {
+                Button("Novo tipo de atributo…") { editor = SchemaEditorRequest(kind: .attributeType, original: nil, duplicate: false) }
+                Button("Nova object class…") { editor = SchemaEditorRequest(kind: .objectClass, original: nil, duplicate: false) }
+            } label: { Label("Novo elemento de schema", systemImage: "plus") }
+                .help("Criar tipo de atributo ou object class")
+            Button {
+                if let d = selected, let ek = kind.elementKind { editor = SchemaEditorRequest(kind: ek, original: d, duplicate: false) }
+            } label: { Label("Editar", systemImage: "pencil") }
+                .help("Editar o elemento selecionado")
+                .disabled(selected == nil || kind.elementKind == nil)
+            Button {
+                if let d = selected, let ek = kind.elementKind { editor = SchemaEditorRequest(kind: ek, original: d, duplicate: true) }
+            } label: { Label("Duplicar", systemImage: "plus.square.on.square") }
+                .help("Duplicar como novo elemento")
+                .disabled(selected == nil || kind.elementKind == nil)
+            Button { Task { await session.reloadSchema() } } label: { Label("Recarregar schema", systemImage: "arrow.clockwise") }
+                .help("Recarregar o schema do servidor")
+        }
+    }
+
+    private func draft(_ d: SchemaDefinition, _ k: SchemaElementKind) -> SchemaDraft {
+        k == .attributeType ? .attributeType(AttributeTypeDraft(d)) : .objectClass(ObjectClassDraft(d))
+    }
+
+    private func copy(_ s: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s, forType: .string)
     }
 
     private func find(_ id: SchemaDefinition.ID) -> SchemaDefinition? {

@@ -190,6 +190,28 @@ final class BrowserSession: Identifiable {
         }
     }
 
+    /// DN da entrada de subschema anunciada pelo Root DSE.
+    var subschemaDN: String? { rootDSE?.first("subschemaSubentry") }
+    /// Servidor com configuração dinâmica (OpenLDAP cn=config)?
+    var configContext: String? { rootDSE?.first("configContext") }
+
+    /// Recarrega o schema (após gravar alterações).
+    func reloadSchema() async { await loadSchema() }
+
+    /// Aplica um plano de alteração de schema, registra no log e recarrega o schema.
+    @discardableResult
+    func applySchema(_ plan: SchemaChangePlan) async -> Bool {
+        do {
+            try await connection.apply(plan)
+            addLog(.modification, "# Alteração de schema\n" + plan.ldif)
+            await loadSchema()
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
     private func loadSchema() async {
         guard let sub = rootDSE?.first("subschemaSubentry") ?? rootDSE?.first("schemaNamingContext") else { return }
         do {

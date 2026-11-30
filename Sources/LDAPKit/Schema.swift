@@ -126,10 +126,12 @@ public struct LDAPSchema: Sendable {
     }
 }
 
-enum SchemaParser {
+public enum SchemaParser {
     /// Parser tolerante de descrições do tipo `( 2.5.6.6 NAME 'person' SUP top STRUCTURAL MUST ( sn $ cn ) )`.
-    static func parse(_ text: String) -> SchemaDefinition? {
-        let tokens = tokenize(text)
+    public static func parse(_ text: String) -> SchemaDefinition? {
+        // Valores do cn=config do OpenLDAP vêm com prefixo de ordem: "{12}( 1.2.3 … )".
+        let body = text.replacingOccurrences(of: #"^\s*\{\d+\}"#, with: "", options: .regularExpression)
+        let tokens = tokenize(body)
         guard tokens.count >= 3, tokens.first == "(" else { return nil }
         var i = 1
         let oid = tokens[i]; i += 1
@@ -168,11 +170,17 @@ enum SchemaParser {
                                   "MUST", "MAY", "EQUALITY", "ORDERING", "SUBSTR", "SYNTAX", "SINGLE-VALUE",
                                   "COLLECTIVE", "NO-USER-MODIFICATION", "USAGE", "APPLIES", "X-ORIGIN",
                                   "X-SCHEMA", "X-NOT-HUMAN-READABLE", "X-BINARY-TRANSFER-REQUIRED", "X-ORDERED"]
-        return known.contains(t.uppercased()) || t.uppercased().hasPrefix("X-")
+        // Palavras-chave do RFC 4512 são maiúsculas: "SUP name" não pode virar a chave NAME.
+        return known.contains(t) || t.hasPrefix("X-")
     }
 
     private static func unquote(_ t: String) -> String {
-        if t.count >= 2, t.hasPrefix("'"), t.hasSuffix("'") { return String(t.dropFirst().dropLast()) }
+        if t.count >= 2, t.hasPrefix("'"), t.hasSuffix("'") {
+            // qdstring: \27 = ' e \5C = \ (RFC 4512).
+            return String(t.dropFirst().dropLast())
+                .replacingOccurrences(of: "\\27", with: "'")
+                .replacingOccurrences(of: "\\5C", with: "\\", options: .caseInsensitive)
+        }
         return t
     }
 

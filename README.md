@@ -18,6 +18,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **Operações** | Nova entrada (modelos + escolha de object classes + formulário gerado a partir dos atributos obrigatórios), renomear/mover (modrdn), excluir (inclusive subárvore recursiva) |
 | **Busca** | Base, filtro, escopo, atributos, limite; filtros prontos; histórico; resultados em tabela com detalhes; "Mostrar na árvore"; exportar LDIF/CSV |
 | **Esquema** | Navegador de object classes, tipos de atributo, sintaxes e regras de comparação, com links entre definições, herança de MUST, subclasses e "usado por" |
+| **Editor de esquema** | Criar, editar e duplicar tipos de atributo e object classes com validação (OID, nomes, SUP, sintaxe, regras, MUST/MAY, coerência estrutural/auxiliar), prévia RFC 4512 e OID 2.25 gerado; grava no `cn=config` do OpenLDAP (entrada nova ou existente) ou no subschema (RFC 4512); exporta LDIF e `.schema` |
 | **LDIF** | Exportar entrada/um nível/subárvore; importar (content, add, modify, delete, modrdn) com resumo de erros |
 | **Log** | Modificações em formato LDIF, buscas, erros; salvar como LDIF |
 
@@ -66,6 +67,31 @@ certificado do servidor").
 
 ![Certificado de cliente](docs/screenshot-certificado.jpg)
 
+## Editor de esquema
+
+Na aba **Esquema**, use **+** (novo tipo de atributo / nova object class), **Editar** (ou duplo
+clique) e **Duplicar**. O editor mostra a definição RFC 4512 enquanto você edita e valida:
+OID numérico e único, nomes válidos e sem conflito, superior/sintaxe/regras existentes no servidor,
+MUST/MAY conhecidos, herança estrutural/auxiliar/abstrata e as restrições de `USAGE`,
+`COLLECTIVE` e `NO-USER-MODIFICATION`. O botão **Gerar** cria um OID único no arco `2.25`
+(UUID, ITU-T X.667); em produção prefira o arco da sua organização (IANA PEN).
+
+Destinos de gravação:
+
+- **cn=config — nova entrada:** cria `cn=<nome>,cn=schema,cn=config` (OpenLDAP com configuração
+  dinâmica). Atributos são gravados antes das classes.
+- **cn=config — entrada existente:** acrescenta à entrada escolhida; ao editar, o app localiza
+  sozinho a entrada onde o elemento está definido e substitui o valor (delete + add do valor). O
+  OpenLDAP 2.4.57 de teste aceita; servidores que recusam mostram a dica de criar outro OID.
+- **Subschema (RFC 4512):** modifica `attributeTypes`/`objectClasses` na entrada de subschema
+  (389-DS, OpenDJ e similares). O OpenLDAP recusa esse caminho — use o cn=config.
+
+Para gravar no `cn=config` conecte-se com um usuário que o administre (ex.: `cn=admin,cn=config`,
+base DN `cn=config`). **Exportar** copia a definição, gera o LDIF da alteração ou um arquivo
+`.schema` (formato `attributetype`/`objectclass` do OpenLDAP) para aplicar por outros meios.
+
+![Editor de esquema](docs/screenshot-editor-schema.jpg)
+
 ## Arquitetura
 
 ```
@@ -76,6 +102,7 @@ Sources/
   CLDAPSASL/          shim em C do callback interativo do Cyrus SASL e OIDs do GSS-API
     Models            config, entrada, atributo (valores como Data), modificação, erros
     DN, LDIF, Schema  parsing de DN (RFC 4514), LDIF (RFC 2849) e schema (RFC 4512)
+    SchemaEditing     rascunhos, escrita RFC 4512, validação, OID 2.25, planos para cn=config/subschema
     PasswordHash      {SHA}/{SSHA}/{SHA256}/... via CryptoKit
   LDAPStudio/         app SwiftUI (NavigationSplitView de 3 colunas)
     Model/            AppModel, ConnectionStore (JSON + Keychain), BrowserSession (estado por conexão)
@@ -144,6 +171,6 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
 
 ## Ainda não implementado (em relação ao Directory Studio)
 
-editor de schema (escrita), configuração do ApacheDS, editor de ACI,
+configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, editor de ACI,
 favoritos/buscas salvas entre sessões, comparação de entradas, drag & drop para mover entradas,
 editor LDIF com syntax highlighting e execução parcial.

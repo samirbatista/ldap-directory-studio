@@ -262,9 +262,19 @@ public final class LDAPConnection: @unchecked Sendable {
         let limit = sizeLimit ?? config.sizeLimit
         let pageSize = (paged && supportsPaging && config.pageSize > 0) ? config.pageSize : 0
         let timeout = config.timeoutSeconds
-        return try await run { ld in
-            try Self.doSearch(ld, base: base, scope: scope, filter: filter, attributes: attributes,
-                              sizeLimit: limit, pageSize: pageSize, timeout: timeout)
+        // busy/unavailable (RFC 4511) são transitórios: o OpenLDAP, por exemplo, devolve busy para
+        // buscas paginadas em andamento enquanto aplica uma alteração no cn=config.
+        var attempt = 0
+        while true {
+            do {
+                return try await run { ld in
+                    try Self.doSearch(ld, base: base, scope: scope, filter: filter, attributes: attributes,
+                                      sizeLimit: limit, pageSize: pageSize, timeout: timeout)
+                }
+            } catch let e as LDAPError where (e.code == LDAP_BUSY || e.code == LDAP_UNAVAILABLE) && attempt < 3 {
+                attempt += 1
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 200_000_000)
+            }
         }
     }
 

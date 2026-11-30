@@ -86,7 +86,7 @@ struct SessionDetailView: View {
                 switch session.detailMode {
                 case .entry: EntryEditorView(session: session)
                 case .search: SearchView(session: session)
-                case .schema: SchemaBrowserView(schema: session.schema)
+                case .schema: SchemaBrowserView(session: session)
                 case .log: LogView(session: session)
                 }
             }
