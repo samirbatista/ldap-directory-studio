@@ -29,32 +29,41 @@ final class ConnectionStore {
         if let data = try? enc.encode(connections) { try? data.write(to: fileURL, options: .atomic) }
     }
 
+    func savedPasswordAsync(for id: UUID) async -> String? {
+        let account = id.uuidString
+        return await Task.detached { Keychain.get(account: account) }.value
+    }
+
     func upsert(_ config: LDAPConnectionConfig, password: String?) {
         if let i = connections.firstIndex(where: { $0.id == config.id }) {
             connections[i] = config
         } else {
             connections.append(config)
         }
-        if config.savePassword, config.authMethod == .simple, let password {
-            Keychain.set(password, account: config.id.uuidString)
-        } else if !config.savePassword || config.authMethod == .anonymous {
-            Keychain.delete(account: config.id.uuidString)
+        let account = config.id.uuidString
+        if config.savePassword, config.needsPassword, let password {
+            Task.detached { Keychain.set(password, account: account) }
+        } else if !config.savePassword || !config.needsPassword {
+            Task.detached { Keychain.delete(account: account) }
         }
         save()
     }
 
     func remove(_ id: UUID) {
         connections.removeAll { $0.id == id }
-        Keychain.delete(account: id.uuidString)
+        let account = id.uuidString
+        Task.detached { Keychain.delete(account: account) }
         save()
     }
 
     func duplicate(_ id: UUID) {
         guard var c = connections.first(where: { $0.id == id }) else { return }
-        let pw = Keychain.get(account: id.uuidString)
         c.id = UUID()
         c.name += " (cópia)"
-        upsert(c, password: pw)
+        upsert(c, password: nil)
+        Task {
+            if let pw = await savedPasswordAsync(for: id) { upsert(c, password: pw) }
+        }
     }
 
     func move(from: IndexSet, to: Int) {

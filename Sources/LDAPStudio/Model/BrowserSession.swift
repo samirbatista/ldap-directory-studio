@@ -13,11 +13,17 @@ final class TreeNode: Identifiable {
     var isExpanded = false
     var isLoading = false
     var truncated = false
+    /// Erro ao listar os filhos (ex.: sem permissão), exibido na própria árvore.
+    var loadError: String?
     let isRootDSE: Bool
 
     nonisolated var id: String { dn }
 
-    init(dn: String, label: String? = nil, objectClasses: [String] = [], hasChildren: Bool? = nil, isRootDSE: Bool = false) {
+    let isIdentity: Bool
+
+    init(dn: String, label: String? = nil, objectClasses: [String] = [], hasChildren: Bool? = nil,
+         isRootDSE: Bool = false, isIdentity: Bool = false) {
+        self.isIdentity = isIdentity
         self.dn = dn
         self.label = label ?? DN.rdn(dn)
         self.objectClasses = objectClasses
@@ -25,7 +31,7 @@ final class TreeNode: Identifiable {
         self.isRootDSE = isRootDSE
     }
 
-    var symbol: String { EntryIcon.symbol(for: objectClasses, isRootDSE: isRootDSE) }
+    var symbol: String { isIdentity ? "person.crop.circle.badge.checkmark" : EntryIcon.symbol(for: objectClasses, isRootDSE: isRootDSE) }
 }
 
 enum EntryIcon {
@@ -83,6 +89,8 @@ final class BrowserSession: Identifiable {
 
     var state: State = .disconnected
     var rootDSE: LDAPEntry?
+    /// DN autenticado segundo o servidor ("Who am I?").
+    var authenticatedDN: String?
     var schema = LDAPSchema()
     var roots: [TreeNode] = []
     private var index: [String: TreeNode] = [:]
@@ -118,7 +126,9 @@ final class BrowserSession: Identifiable {
         do {
             try await connection.connect()
             state = .connected
-            addLog(.info, "Conectado a \(config.url) como \(config.authMethod == .anonymous ? "anônimo" : config.bindDN)")
+            let who = await connection.whoAmI()
+            addLog(.info, "Conectado a \(config.url) — \(config.identityDescription)"
+                   + (who.map { "\nIdentidade no servidor: \($0.isEmpty ? "anônimo" : $0)" } ?? ""))
             await loadRoot()
         } catch {
             state = .failed(error.localizedDescription)
@@ -150,6 +160,15 @@ final class BrowserSession: Identifiable {
                 let n = TreeNode(dn: b, label: b, objectClasses: e?.objectClasses ?? [],
                                  hasChildren: Self.hasSubordinates(e))
                 nodes.append(n)
+            }
+            if let who = await connection.whoAmI(), who.lowercased().hasPrefix("dn:") {
+                let dn = String(who.dropFirst(3))
+                authenticatedDN = dn
+                if !dn.isEmpty, !nodes.contains(where: { $0.dn.lowercased() == dn.lowercased() }) {
+                    let e = try? await connection.entry(dn, attributes: ["objectClass", "hasSubordinates"])
+                    nodes.append(TreeNode(dn: dn, label: "Minha entrada: \(DN.rdn(dn))", objectClasses: e?.objectClasses ?? [],
+                                          hasChildren: Self.hasSubordinates(e), isIdentity: true))
+                }
             }
             roots = nodes
             nodes.forEach { index[$0.dn.lowercased()] = $0 }
@@ -186,6 +205,7 @@ final class BrowserSession: Identifiable {
     func loadChildren(_ node: TreeNode, force: Bool = false) async {
         guard !node.isRootDSE, !node.isLoading, node.children == nil || force else { return }
         node.isLoading = true
+        node.loadError = nil
         defer { node.isLoading = false }
         do {
             let r = try await connection.children(of: node.dn)
@@ -206,6 +226,11 @@ final class BrowserSession: Identifiable {
             node.hasChildren = !kids.isEmpty
             node.truncated = r.truncated
             if r.truncated { addLog(.info, "Lista de filhos de \(node.dn) truncada em \(kids.count) entradas (limite).") }
+        } catch let e as LDAPError where [32, 50].contains(e.code) {
+            // noSuchObject / insufficientAccessRights: comum quando a ACL esconde a base.
+            node.children = []
+            node.loadError = e.code == 50 ? "Sem permissão para listar" : "Não visível para este usuário (ACL) ou inexistente"
+            addLog(.error, "Listar \(node.dn): \(e.localizedDescription)")
         } catch {
             node.children = []
             report(error)

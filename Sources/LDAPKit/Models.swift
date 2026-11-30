@@ -40,14 +40,43 @@ public enum LDAPEncryption: String, Codable, CaseIterable, Sendable, Identifiabl
 }
 
 public enum LDAPAuthMethod: String, Codable, CaseIterable, Sendable, Identifiable {
-    case anonymous, simple
+    case anonymous, simple, sasl
     public var id: String { rawValue }
     public var label: String {
         switch self {
         case .anonymous: return "Anônima"
         case .simple: return "Simples (Bind DN + senha)"
+        case .sasl: return "SASL (Kerberos, DIGEST-MD5, …)"
         }
     }
+}
+
+/// Mecanismos SASL disponíveis no Cyrus SASL do macOS (/usr/lib/sasl2).
+public enum SASLMechanism: String, CaseIterable, Sendable, Identifiable {
+    case gssapi = "GSSAPI"
+    case gssSpnego = "GSS-SPNEGO"
+    case digestMD5 = "DIGEST-MD5"
+    case cramMD5 = "CRAM-MD5"
+    case plain = "PLAIN"
+    case ntlm = "NTLM"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .gssapi: return "GSSAPI (Kerberos)"
+        case .gssSpnego: return "GSS-SPNEGO (Kerberos/AD)"
+        case .digestMD5: return "DIGEST-MD5"
+        case .cramMD5: return "CRAM-MD5"
+        case .plain: return "PLAIN"
+        case .ntlm: return "NTLM"
+        }
+    }
+
+    /// Mecanismos Kerberos usam o ticket do cache de credenciais em vez de senha.
+    public var usesKerberos: Bool { self == .gssapi || self == .gssSpnego }
+    public var needsPassword: Bool { !usesKerberos }
+    public var usesRealm: Bool { self == .digestMD5 || self == .ntlm }
 }
 
 public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
@@ -66,23 +95,94 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
     public var sizeLimit: Int
     public var pageSize: Int
 
+    // SASL
+    /// Nome do mecanismo (ex.: "GSSAPI"); aceita mecanismos fora de `SASLMechanism`.
+    public var saslMechanism: String
+    /// Identidade de autenticação (authcid), ex.: "joao" — não usada pelo GSSAPI.
+    public var saslUser: String
+    public var saslRealm: String
+    /// Identidade de autorização opcional (proxy), ex.: "dn:uid=outro,ou=People,…".
+    public var saslAuthzID: String
+    /// Propriedades de segurança SASL (LDAP_OPT_X_SASL_SECPROPS), ex.: "minssf=56".
+    public var saslSecProps: String
+    /// Não canonicalizar o host via DNS reverso (LDAP_OPT_X_SASL_NOCANON).
+    public var saslNoCanonicalize: Bool
+    /// Principal usado para obter ticket Kerberos com senha (ex.: joao@EXEMPLO.COM).
+    public var kerberosPrincipal: String
+
     public init(
         id: UUID = UUID(), name: String = "Nova conexão", host: String = "localhost", port: Int = 389,
         encryption: LDAPEncryption = .none, trustAllCertificates: Bool = false,
         authMethod: LDAPAuthMethod = .simple, bindDN: String = "", savePassword: Bool = true,
-        baseDN: String = "", timeoutSeconds: Int = 15, sizeLimit: Int = 1000, pageSize: Int = 500
+        baseDN: String = "", timeoutSeconds: Int = 15, sizeLimit: Int = 1000, pageSize: Int = 500,
+        saslMechanism: String = SASLMechanism.gssapi.rawValue, saslUser: String = "", saslRealm: String = "",
+        saslAuthzID: String = "", saslSecProps: String = "", saslNoCanonicalize: Bool = false,
+        kerberosPrincipal: String = ""
     ) {
         self.id = id; self.name = name; self.host = host; self.port = port
         self.encryption = encryption; self.trustAllCertificates = trustAllCertificates
         self.authMethod = authMethod; self.bindDN = bindDN; self.savePassword = savePassword
         self.baseDN = baseDN; self.timeoutSeconds = timeoutSeconds
         self.sizeLimit = sizeLimit; self.pageSize = pageSize
+        self.saslMechanism = saslMechanism; self.saslUser = saslUser; self.saslRealm = saslRealm
+        self.saslAuthzID = saslAuthzID; self.saslSecProps = saslSecProps
+        self.saslNoCanonicalize = saslNoCanonicalize; self.kerberosPrincipal = kerberosPrincipal
+    }
+
+    /// Decodificação tolerante: arquivos de versões anteriores não têm os campos SASL.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = LDAPConnectionConfig()
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? d.name
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? d.host
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? d.port
+        encryption = try c.decodeIfPresent(LDAPEncryption.self, forKey: .encryption) ?? d.encryption
+        trustAllCertificates = try c.decodeIfPresent(Bool.self, forKey: .trustAllCertificates) ?? false
+        authMethod = try c.decodeIfPresent(LDAPAuthMethod.self, forKey: .authMethod) ?? d.authMethod
+        bindDN = try c.decodeIfPresent(String.self, forKey: .bindDN) ?? ""
+        savePassword = try c.decodeIfPresent(Bool.self, forKey: .savePassword) ?? d.savePassword
+        baseDN = try c.decodeIfPresent(String.self, forKey: .baseDN) ?? ""
+        timeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .timeoutSeconds) ?? d.timeoutSeconds
+        sizeLimit = try c.decodeIfPresent(Int.self, forKey: .sizeLimit) ?? d.sizeLimit
+        pageSize = try c.decodeIfPresent(Int.self, forKey: .pageSize) ?? d.pageSize
+        saslMechanism = try c.decodeIfPresent(String.self, forKey: .saslMechanism) ?? d.saslMechanism
+        saslUser = try c.decodeIfPresent(String.self, forKey: .saslUser) ?? ""
+        saslRealm = try c.decodeIfPresent(String.self, forKey: .saslRealm) ?? ""
+        saslAuthzID = try c.decodeIfPresent(String.self, forKey: .saslAuthzID) ?? ""
+        saslSecProps = try c.decodeIfPresent(String.self, forKey: .saslSecProps) ?? ""
+        saslNoCanonicalize = try c.decodeIfPresent(Bool.self, forKey: .saslNoCanonicalize) ?? false
+        kerberosPrincipal = try c.decodeIfPresent(String.self, forKey: .kerberosPrincipal) ?? ""
     }
 
     public var url: String {
         let scheme = encryption == .ldaps ? "ldaps" : "ldap"
         let h = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
         return "\(scheme)://\(h):\(port)"
+    }
+
+    public var mechanism: SASLMechanism? { SASLMechanism(rawValue: saslMechanism.uppercased()) }
+
+    /// A conexão precisa de uma senha (do Keychain ou digitada)?
+    public var needsPassword: Bool {
+        switch authMethod {
+        case .anonymous: return false
+        case .simple: return true
+        case .sasl: return mechanism?.needsPassword ?? true
+        }
+    }
+
+    public var usesKerberos: Bool { authMethod == .sasl && (mechanism?.usesKerberos ?? false) }
+
+    /// Descrição curta da identidade usada no bind.
+    public var identityDescription: String {
+        switch authMethod {
+        case .anonymous: return "anônimo"
+        case .simple: return bindDN
+        case .sasl:
+            if usesKerberos { return kerberosPrincipal.isEmpty ? "ticket Kerberos (\(saslMechanism))" : "\(kerberosPrincipal) (\(saslMechanism))" }
+            return "\(saslUser)\(saslRealm.isEmpty ? "" : "@\(saslRealm)") (\(saslMechanism))"
+        }
     }
 }
 

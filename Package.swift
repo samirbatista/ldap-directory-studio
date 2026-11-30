@@ -10,8 +10,13 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CLDAPSASL",
+            linkerSettings: [.linkedLibrary("ldap"), .linkedFramework("GSS")]
+        ),
+        .target(
             name: "LDAPKit",
-            linkerSettings: [.linkedLibrary("ldap")]
+            dependencies: ["CLDAPSASL"],
+            linkerSettings: [.linkedLibrary("ldap"), .linkedFramework("GSS")]
         ),
         .executableTarget(
             name: "LDAPStudio",

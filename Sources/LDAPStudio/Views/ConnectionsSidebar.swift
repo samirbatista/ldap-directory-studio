@@ -45,6 +45,13 @@ struct ConnectionsSidebar: View {
                 } label: { Image(systemName: "minus") }
                     .disabled(model.selectedConnectionID == nil)
                     .help("Remover conexão")
+                Button {
+                    if let id = model.selectedConnectionID, let c = model.store.connections.first(where: { $0.id == id }) {
+                        model.editing = c
+                    }
+                } label: { Image(systemName: "pencil") }
+                    .disabled(model.selectedConnectionID == nil)
+                    .help("Editar conexão")
                 Spacer()
                 if let id = model.selectedConnectionID, let c = model.store.connections.first(where: { $0.id == id }) {
                     if model.sessions[id] != nil {
@@ -90,7 +97,7 @@ struct ConnectionRow: View {
 
     var body: some View {
         HStack {
-            Image(systemName: config.encryption == .none ? "server.rack" : "lock.shield")
+            Image(systemName: config.usesKerberos ? "key.horizontal" : (config.encryption == .none ? "server.rack" : "lock.shield"))
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(config.name)

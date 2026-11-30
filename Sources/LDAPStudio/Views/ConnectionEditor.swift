@@ -10,6 +10,8 @@ struct ConnectionEditor: View {
     @ViewState private var testing = false
     @ViewState private var testResult: (ok: Bool, message: String)? = nil
     @ViewState private var namingContexts: [String] = []
+    @ViewState private var serverMechanisms: [String] = []
+    @ViewState private var showTicketSheet = false
 
     init(config: LDAPConnectionConfig) {
         _config = State(initialValue: config)
@@ -46,6 +48,49 @@ struct ConnectionEditor: View {
                         SecureField("Senha", text: $password)
                         Toggle("Salvar senha no Keychain", isOn: $config.savePassword)
                     }
+                    if config.authMethod == .sasl {
+                        HStack {
+                            TextField("Mecanismo", text: $config.saslMechanism)
+                            Menu {
+                                ForEach(SASLMechanism.allCases) { m in
+                                    Button(m.label + (serverMechanisms.contains(m.rawValue) ? "  ✓ servidor" : "")) {
+                                        config.saslMechanism = m.rawValue
+                                    }
+                                }
+                                let others = serverMechanisms.filter { SASLMechanism(rawValue: $0) == nil }
+                                if !others.isEmpty {
+                                    Section("Outros anunciados pelo servidor") {
+                                        ForEach(others, id: \.self) { m in Button(m) { config.saslMechanism = m } }
+                                    }
+                                }
+                            } label: { Image(systemName: "chevron.down") }
+                                .menuIndicator(.hidden)
+                                .fixedSize()
+                        }
+                        if config.usesKerberos {
+                            TextField("Principal Kerberos", text: $config.kerberosPrincipal, prompt: Text("joao@EXEMPLO.COM (opcional)"))
+                            KerberosTicketsRow(principal: config.kerberosPrincipal) { showTicketSheet = true }
+                        } else {
+                            TextField("Usuário (authcid)", text: $config.saslUser, prompt: Text("joao"))
+                            SecureField("Senha", text: $password)
+                            Toggle("Salvar senha no Keychain", isOn: $config.savePassword)
+                            if config.mechanism?.usesRealm ?? true {
+                                TextField("Realm / domínio", text: $config.saslRealm, prompt: Text("EXEMPLO.COM (opcional)"))
+                            }
+                        }
+                        DisclosureGroup("Opções SASL avançadas") {
+                            TextField("Identidade de autorização (authzid)", text: $config.saslAuthzID,
+                                      prompt: Text("dn:uid=outro,… (opcional)"))
+                            TextField("Propriedades de segurança", text: $config.saslSecProps,
+                                      prompt: Text("ex.: minssf=56 ou none"))
+                            Toggle("Não canonicalizar o host (usar o nome digitado no SPN)", isOn: $config.saslNoCanonicalize)
+                        }
+                        if config.mechanism == .plain && config.encryption == .none {
+                            Label("PLAIN envia a senha em texto claro: use LDAPS ou StartTLS.", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                                .font(.callout)
+                        }
+                    }
                 }
                 Section("Navegação") {
                     HStack {
@@ -62,16 +107,21 @@ struct ConnectionEditor: View {
                     TextField("Limite de resultados (0 = sem limite)", value: $config.sizeLimit, format: .number.grouping(.never))
                     TextField("Tamanho da página (0 = sem paginação)", value: $config.pageSize, format: .number.grouping(.never))
                 }
-                if let r = testResult {
-                    Section {
-                        Label(r.message, systemImage: r.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                            .foregroundStyle(r.ok ? .green : .red)
-                            .textSelection(.enabled)
-                    }
-                }
             }
             .formStyle(.grouped)
 
+            if let r = testResult {
+                Divider()
+                ScrollView {
+                    Label(r.message, systemImage: r.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                        .foregroundStyle(r.ok ? .green : .red)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 64)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+            }
             Divider()
             HStack {
                 Button("Testar conexão") { Task { await test() } }
@@ -90,9 +140,16 @@ struct ConnectionEditor: View {
             }
             .padding()
         }
-        .frame(width: 540, height: 640)
-        .onAppear {
-            if let saved = model.store.savedPassword(for: config.id) { password = saved }
+        .frame(width: 560, height: 560)
+        .sheet(isPresented: $showTicketSheet) {
+            KerberosTicketSheet(principal: config.kerberosPrincipal) { p in
+                if config.kerberosPrincipal.isEmpty { config.kerberosPrincipal = p }
+            }
+        }
+        .task {
+            if config.needsPassword, let saved = await model.store.savedPasswordAsync(for: config.id) {
+                if password.isEmpty { password = saved }
+            }
         }
     }
 
@@ -108,11 +165,21 @@ struct ConnectionEditor: View {
             try await c.connect()
             let dse = try await c.rootDSE()
             namingContexts = dse.strings("namingContexts")
+            serverMechanisms = dse.strings("supportedSASLMechanisms")
             let vendor = dse.first("vendorName").map { " — \($0) \(dse.first("vendorVersion") ?? "")" } ?? ""
-            testResult = (true, "Conexão e autenticação bem-sucedidas\(vendor)")
+            let who = await c.whoAmI().map { $0.isEmpty ? "\nAutenticado como: anônimo" : "\nAutenticado como: \($0)" } ?? ""
+            testResult = (true, "Conexão e autenticação bem-sucedidas\(vendor)\(who)")
             await c.disconnect()
         } catch {
             testResult = (false, error.localizedDescription)
+            // Mesmo com falha no bind, tenta listar os mecanismos SASL anonimamente.
+            var anon = config
+            anon.authMethod = .anonymous
+            let probe = LDAPConnection(config: anon, password: "")
+            if (try? await probe.connect()) != nil, let dse = try? await probe.rootDSE() {
+                serverMechanisms = dse.strings("supportedSASLMechanisms")
+                await probe.disconnect()
+            }
         }
     }
 
@@ -132,7 +199,7 @@ struct PasswordPrompt: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Senha para \(config.name)").font(.headline)
-            Text(config.bindDN).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(config.identityDescription).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             SecureField("Senha", text: $password)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 320)

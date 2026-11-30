@@ -161,6 +161,10 @@ struct TreeNodeRow: View {
                     ForEach(kids) { child in
                         TreeNodeRow(node: child, session: session)
                     }
+                    if let err = node.loadError {
+                        Label(err, systemImage: "lock")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if node.truncated {
                         Text("… mais entradas (limite atingido — use a Busca)")
                             .font(.caption).foregroundStyle(.secondary)

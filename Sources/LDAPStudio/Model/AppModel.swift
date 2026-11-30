@@ -12,6 +12,8 @@ final class AppModel {
     var editing: LDAPConnectionConfig?
     /// Conexão aguardando digitação de senha.
     var passwordPrompt: LDAPConnectionConfig?
+    /// Conexão Kerberos aguardando obtenção de ticket.
+    var kerberosPrompt: LDAPConnectionConfig?
 
     var selectedSession: BrowserSession? {
         selectedConnectionID.flatMap { sessions[$0] }
@@ -23,16 +25,30 @@ final class AppModel {
 
     func connect(_ config: LDAPConnectionConfig, password: String? = nil) {
         if let s = sessions[config.id], s.state == .connected || s.state == .connecting { return }
-        var pw = password ?? ""
-        if config.authMethod == .simple && password == nil {
-            if let saved = store.savedPassword(for: config.id) {
-                pw = saved
-            } else {
-                passwordPrompt = config
-                return
-            }
+        if config.usesKerberos && password == nil && !hasKerberosTicket(for: config) {
+            kerberosPrompt = config
+            return
         }
-        let session = BrowserSession(config: config, password: pw)
+        if config.needsPassword && password == nil {
+            // A leitura do Keychain pode exibir um pedido de autorização do sistema e
+            // bloquear: nunca na main thread.
+            let account = config.id.uuidString
+            Task {
+                let saved = await Task.detached { Keychain.get(account: account) }.value
+                if let saved {
+                    startSession(config, password: saved)
+                } else {
+                    passwordPrompt = config
+                }
+            }
+            return
+        }
+        startSession(config, password: password ?? "")
+    }
+
+    private func startSession(_ config: LDAPConnectionConfig, password: String) {
+        if let s = sessions[config.id], s.state == .connected || s.state == .connecting { return }
+        let session = BrowserSession(config: config, password: password)
         sessions[config.id] = session
         selectedConnectionID = config.id
         Task { await session.connect() }
@@ -53,4 +69,11 @@ final class AppModel {
     }
 
     func isConnected(_ id: UUID) -> Bool { sessions[id]?.state == .connected }
+
+    /// Há ticket válido para o principal configurado (ou qualquer ticket, se não houver principal)?
+    func hasKerberosTicket(for config: LDAPConnectionConfig) -> Bool {
+        let creds = Kerberos.credentials().filter { !$0.isExpired }
+        if config.kerberosPrincipal.isEmpty { return !creds.isEmpty }
+        return creds.contains { $0.principal.caseInsensitiveCompare(config.kerberosPrincipal) == .orderedSame }
+    }
 }

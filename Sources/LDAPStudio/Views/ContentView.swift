@@ -35,6 +35,12 @@ struct ContentView: View {
         .sheet(item: $model.passwordPrompt) { config in
             PasswordPrompt(config: config)
         }
+        .sheet(item: $model.kerberosPrompt) { config in
+            KerberosTicketSheet(principal: config.kerberosPrincipal,
+                                subtitle: "\(config.name) usa \(config.saslMechanism) e não há ticket válido.") { _ in
+                model.connect(config, password: "")
+            }
+        }
     }
 }
 

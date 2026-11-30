@@ -1,3 +1,4 @@
+import CLDAPSASL
 import Foundation
 import ldap
 
@@ -106,6 +107,10 @@ public final class LDAPConnection: @unchecked Sendable {
     }
 
     private static func bind(_ ld: OpaquePointer, config: LDAPConnectionConfig, password: String) throws {
+        if config.authMethod == .sasl {
+            try saslBind(ld, config: config, password: password)
+            return
+        }
         let dn = config.authMethod == .anonymous ? "" : config.bindDN
         let pw = config.authMethod == .anonymous ? "" : password
         var bytes = Array(pw.utf8CString.dropLast()) // sem o NUL final
@@ -114,6 +119,57 @@ public final class LDAPConnection: @unchecked Sendable {
             return ldap_sasl_bind_s(ld, dn, nil /* LDAP_SASL_SIMPLE */, &cred, nil, nil, nil)
         }
         try check(ld, rc)
+    }
+
+    private static func saslBind(_ ld: OpaquePointer, config: LDAPConnectionConfig, password: String) throws {
+        let mech = config.saslMechanism.trimmingCharacters(in: .whitespaces).uppercased()
+        guard !mech.isEmpty else { throw LDAPError(code: -1, message: "Mecanismo SASL não informado") }
+
+        if config.saslNoCanonicalize {
+            ldap_set_option(ld, LDAP_OPT_X_SASL_NOCANON, UnsafeRawPointer(bitPattern: 1)) // LDAP_OPT_ON
+        }
+        let secprops = config.saslSecProps.trimmingCharacters(in: .whitespaces)
+        if !secprops.isEmpty {
+            let rc = secprops.withCString { ldap_set_option(ld, LDAP_OPT_X_SASL_SECPROPS, $0) }
+            if rc != LDAP_OPT_SUCCESS {
+                throw LDAPError(code: rc, message: "Propriedades de segurança SASL inválidas", diagnostic: secprops)
+            }
+        }
+
+        let usesKerberos = SASLMechanism(rawValue: mech)?.usesKerberos ?? false
+        // Strings C válidas durante todo o bind.
+        let authcid = strdup(usesKerberos ? "" : config.saslUser)
+        let passwd = strdup(usesKerberos ? "" : password)
+        let realm = strdup(config.saslRealm)
+        let authzid = strdup(config.saslAuthzID)
+        defer {
+            if let passwd { memset_s(passwd, strlen(passwd), 0, strlen(passwd)) }
+            free(authcid); free(passwd); free(realm); free(authzid)
+        }
+        var defaults = ldapstudio_sasl_defaults(authcid: authcid, passwd: passwd, realm: realm, authzid: authzid)
+        let rc = ldapstudio_sasl_bind(ld, mech, &defaults)
+        if rc != LDAP_SUCCESS {
+            var e = error(ld, rc)
+            if usesKerberos && (rc == LDAP_LOCAL_ERROR || rc == LDAP_INVALID_CREDENTIALS) {
+                let hint = Kerberos.credentials().isEmpty
+                    ? "Nenhum ticket Kerberos encontrado: obtenha um com \"Obter ticket\" ou `kinit`."
+                    : "Verifique se o ticket é do realm do servidor e se o principal ldap/\(config.host) existe (ou desative a canonicalização do host)."
+                e = LDAPError(code: e.code, message: e.message,
+                              diagnostic: [e.diagnostic, hint].compactMap { $0 }.joined(separator: " — "))
+            }
+            throw e
+        }
+    }
+
+    /// Identidade autenticada segundo o servidor (extended operation "Who am I?", RFC 4532).
+    public func whoAmI() async -> String? {
+        try? await run { ld -> String? in
+            var authz: UnsafeMutablePointer<berval>? = nil
+            guard ldap_whoami_s(ld, &authz, nil, nil) == LDAP_SUCCESS, let authz else { return nil }
+            defer { ber_bvfree(authz) }
+            guard let v = authz.pointee.bv_val, authz.pointee.bv_len > 0 else { return "" }
+            return String(decoding: UnsafeRawBufferPointer(start: v, count: Int(authz.pointee.bv_len)), as: UTF8.self)
+        } ?? nil
     }
 
     public func disconnect() async {
