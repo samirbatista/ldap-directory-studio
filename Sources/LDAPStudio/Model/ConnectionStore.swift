@@ -34,6 +34,16 @@ final class ConnectionStore {
         return await Task.detached { Keychain.get(account: account) }.value
     }
 
+    /// Senha do arquivo PKCS#12 do certificado de cliente (conta "<uuid>.p12" no Keychain).
+    func setPKCS12Password(_ password: String?, for id: UUID, keep: Bool) {
+        let account = id.uuidString + ".p12"
+        if let password {
+            Task.detached { Keychain.set(password, account: account) }
+        } else if !keep {
+            Task.detached { Keychain.delete(account: account) }
+        }
+    }
+
     func upsert(_ config: LDAPConnectionConfig, password: String?) {
         if let i = connections.firstIndex(where: { $0.id == config.id }) {
             connections[i] = config
@@ -52,7 +62,10 @@ final class ConnectionStore {
     func remove(_ id: UUID) {
         connections.removeAll { $0.id == id }
         let account = id.uuidString
-        Task.detached { Keychain.delete(account: account) }
+        Task.detached {
+            Keychain.delete(account: account)
+            Keychain.delete(account: account + ".p12")
+        }
         save()
     }
 
@@ -95,12 +108,37 @@ enum Keychain {
     }
 
     static func get(account: String) -> String? {
+        if case .found(let v) = read(account: account) { return v }
+        return nil
+    }
+
+    enum ReadResult: Sendable {
+        case found(String)
+        case notFound
+        case failed(OSStatus)
+    }
+
+    /// Leitura com o status do Keychain (distingue "não salvo" de "acesso negado").
+    static func read(account: String) -> ReadResult {
         var q = query(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
+        let st = SecItemCopyMatching(q as CFDictionary, &out)
+        switch st {
+        case errSecSuccess:
+            guard let d = out as? Data, let s = String(data: d, encoding: .utf8) else { return .failed(errSecDecode) }
+            return .found(s)
+        case errSecItemNotFound:
+            return .notFound
+        default:
+            return .failed(st)
+        }
+    }
+
+    static func describe(_ status: OSStatus) -> String {
+        let msg = (SecCopyErrorMessageString(status, nil) as String?) ?? "OSStatus \(status)"
+        return "\(msg) (\(status))"
     }
 
     static func delete(account: String) {

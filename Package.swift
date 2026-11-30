@@ -11,7 +11,7 @@ let package = Package(
     targets: [
         .target(
             name: "CLDAPSASL",
-            linkerSettings: [.linkedLibrary("ldap"), .linkedFramework("GSS")]
+            linkerSettings: [.linkedLibrary("ldap"), .linkedFramework("GSS"), .linkedFramework("Security")]
         ),
         .target(
             name: "LDAPKit",

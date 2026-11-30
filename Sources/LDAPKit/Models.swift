@@ -51,6 +51,19 @@ public enum LDAPAuthMethod: String, Codable, CaseIterable, Sendable, Identifiabl
     }
 }
 
+/// Origem do certificado de cliente TLS (autenticação mútua / SASL EXTERNAL).
+public enum ClientCertificateSource: String, Codable, CaseIterable, Sendable, Identifiable {
+    case none, keychain, pkcs12
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .none: return "Nenhum"
+        case .keychain: return "Identidade do Keychain"
+        case .pkcs12: return "Arquivo PKCS#12 (.p12)"
+        }
+    }
+}
+
 /// Mecanismos SASL disponíveis no Cyrus SASL do macOS (/usr/lib/sasl2).
 public enum SASLMechanism: String, CaseIterable, Sendable, Identifiable {
     case gssapi = "GSSAPI"
@@ -59,6 +72,7 @@ public enum SASLMechanism: String, CaseIterable, Sendable, Identifiable {
     case cramMD5 = "CRAM-MD5"
     case plain = "PLAIN"
     case ntlm = "NTLM"
+    case external = "EXTERNAL"
 
     public var id: String { rawValue }
 
@@ -70,12 +84,15 @@ public enum SASLMechanism: String, CaseIterable, Sendable, Identifiable {
         case .cramMD5: return "CRAM-MD5"
         case .plain: return "PLAIN"
         case .ntlm: return "NTLM"
+        case .external: return "EXTERNAL (certificado de cliente TLS)"
         }
     }
 
     /// Mecanismos Kerberos usam o ticket do cache de credenciais em vez de senha.
     public var usesKerberos: Bool { self == .gssapi || self == .gssSpnego }
-    public var needsPassword: Bool { !usesKerberos }
+    public var needsPassword: Bool { !usesKerberos && self != .external }
+    /// EXTERNAL autentica pela identidade da camada TLS (certificado de cliente).
+    public var usesClientCertificate: Bool { self == .external }
     public var usesRealm: Bool { self == .digestMD5 || self == .ntlm }
 }
 
@@ -110,6 +127,15 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
     /// Principal usado para obter ticket Kerberos com senha (ex.: joao@EXEMPLO.COM).
     public var kerberosPrincipal: String
 
+    // Certificado de cliente TLS
+    public var clientCertSource: ClientCertificateSource
+    /// Referência persistente da identidade no Keychain (origem .keychain).
+    public var clientCertRef: Data?
+    /// Descrição exibida (subject do certificado).
+    public var clientCertLabel: String
+    /// Caminho do arquivo .p12 (origem .pkcs12); a senha do arquivo fica no Keychain.
+    public var clientCertPath: String
+
     public init(
         id: UUID = UUID(), name: String = "Nova conexão", host: String = "localhost", port: Int = 389,
         encryption: LDAPEncryption = .none, trustAllCertificates: Bool = false,
@@ -117,7 +143,9 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
         baseDN: String = "", timeoutSeconds: Int = 15, sizeLimit: Int = 1000, pageSize: Int = 500,
         saslMechanism: String = SASLMechanism.gssapi.rawValue, saslUser: String = "", saslRealm: String = "",
         saslAuthzID: String = "", saslSecProps: String = "", saslNoCanonicalize: Bool = false,
-        kerberosPrincipal: String = ""
+        kerberosPrincipal: String = "",
+        clientCertSource: ClientCertificateSource = .none, clientCertRef: Data? = nil,
+        clientCertLabel: String = "", clientCertPath: String = ""
     ) {
         self.id = id; self.name = name; self.host = host; self.port = port
         self.encryption = encryption; self.trustAllCertificates = trustAllCertificates
@@ -127,6 +155,8 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
         self.saslMechanism = saslMechanism; self.saslUser = saslUser; self.saslRealm = saslRealm
         self.saslAuthzID = saslAuthzID; self.saslSecProps = saslSecProps
         self.saslNoCanonicalize = saslNoCanonicalize; self.kerberosPrincipal = kerberosPrincipal
+        self.clientCertSource = clientCertSource; self.clientCertRef = clientCertRef
+        self.clientCertLabel = clientCertLabel; self.clientCertPath = clientCertPath
     }
 
     /// Decodificação tolerante: arquivos de versões anteriores não têm os campos SASL.
@@ -153,6 +183,10 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
         saslSecProps = try c.decodeIfPresent(String.self, forKey: .saslSecProps) ?? ""
         saslNoCanonicalize = try c.decodeIfPresent(Bool.self, forKey: .saslNoCanonicalize) ?? false
         kerberosPrincipal = try c.decodeIfPresent(String.self, forKey: .kerberosPrincipal) ?? ""
+        clientCertSource = try c.decodeIfPresent(ClientCertificateSource.self, forKey: .clientCertSource) ?? .none
+        clientCertRef = try c.decodeIfPresent(Data.self, forKey: .clientCertRef)
+        clientCertLabel = try c.decodeIfPresent(String.self, forKey: .clientCertLabel) ?? ""
+        clientCertPath = try c.decodeIfPresent(String.self, forKey: .clientCertPath) ?? ""
     }
 
     public var url: String {
@@ -174,6 +208,9 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
 
     public var usesKerberos: Bool { authMethod == .sasl && (mechanism?.usesKerberos ?? false) }
 
+    public var usesClientCertificate: Bool { encryption != .none && clientCertSource != .none }
+    public var isExternal: Bool { authMethod == .sasl && mechanism == .external }
+
     /// Descrição curta da identidade usada no bind.
     public var identityDescription: String {
         switch authMethod {
@@ -181,6 +218,7 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
         case .simple: return bindDN
         case .sasl:
             if usesKerberos { return kerberosPrincipal.isEmpty ? "ticket Kerberos (\(saslMechanism))" : "\(kerberosPrincipal) (\(saslMechanism))" }
+            if isExternal { return "certificado \(clientCertLabel.isEmpty ? "de cliente" : clientCertLabel) (EXTERNAL)" }
             return "\(saslUser)\(saslRealm.isEmpty ? "" : "@\(saslRealm)") (\(saslMechanism))"
         }
     }

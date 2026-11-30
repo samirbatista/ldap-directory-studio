@@ -25,3 +25,21 @@ char *ldapstudio_sasl_username(LDAP *ld);
 /// OIDs do GSS-API expostos como funções (as macros do C não são importadas pelo Swift).
 gss_OID ldapstudio_gss_krb5_mechanism(void);
 gss_OID ldapstudio_gss_nt_user_name(void);
+
+#include <CoreFoundation/CoreFoundation.h>
+
+/// Estado do certificado de cliente TLS de uma conexão. Deve viver enquanto a conexão existir.
+typedef struct {
+    CFArrayRef certificates;  // [SecIdentityRef, SecCertificateRef intermediários...] (retido)
+    int32_t status;           // OSStatus do último SSLSetCertificate (0 = ok)
+    int32_t applied;          // 1 quando aplicado com sucesso em alguma sessão
+    int32_t layout_mismatch;  // 1 se a sessão TLS da libldap não tinha o formato esperado
+} ldapstudio_tls_client;
+
+/// Cria o estado retendo `certificates` (array: identidade + certificados da cadeia).
+ldapstudio_tls_client *ldapstudio_tls_client_create(CFArrayRef certificates);
+void ldapstudio_tls_client_free(ldapstudio_tls_client *client);
+
+/// Registra no handle `ld` o callback de conexão TLS que apresenta o certificado de cliente.
+/// Deve ser chamado antes de ldap_start_tls_s / da conexão LDAPS.
+int ldapstudio_tls_set_client(LDAP *ld, ldapstudio_tls_client *client);

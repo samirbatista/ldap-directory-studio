@@ -11,17 +11,24 @@ public final class LDAPConnection: @unchecked Sendable {
     private let queue: DispatchQueue
     private var ld: OpaquePointer?
     private var password: String
+    private let clientIdentity: TLSClientIdentity?
+    /// Estado C do callback TLS; precisa viver enquanto o handle `ld` existir.
+    private var tlsClient: UnsafeMutablePointer<ldapstudio_tls_client>?
 
     public private(set) var supportsPaging = false
 
-    public init(config: LDAPConnectionConfig, password: String) {
+    /// - Parameter clientIdentity: certificado de cliente apresentado no handshake TLS
+    ///   (autenticação mútua; obrigatório para SASL EXTERNAL).
+    public init(config: LDAPConnectionConfig, password: String, clientIdentity: TLSClientIdentity? = nil) {
         self.config = config
         self.password = password
+        self.clientIdentity = clientIdentity
         self.queue = DispatchQueue(label: "ldap.connection.\(config.id.uuidString)")
     }
 
     deinit {
         if let ld { ldap_unbind_ext_s(ld, nil, nil) }
+        if let tlsClient { ldapstudio_tls_client_free(tlsClient) }
     }
 
     // MARK: - Execução na fila
@@ -66,6 +73,10 @@ public final class LDAPConnection: @unchecked Sendable {
             queue.async { [self] in
                 do {
                     if let old = self.ld { ldap_unbind_ext_s(old, nil, nil); self.ld = nil }
+                    if let old = self.tlsClient { ldapstudio_tls_client_free(old); self.tlsClient = nil }
+                    if config.isExternal && (config.encryption == .none || self.clientIdentity == nil) {
+                        throw LDAPError(code: -1, message: "SASL EXTERNAL requer LDAPS ou StartTLS e um certificado de cliente")
+                    }
                     var handle: OpaquePointer?
                     try Self.check(nil, ldap_initialize(&handle, config.url))
                     guard let ld = handle else { throw LDAPError(code: -1, message: "Falha ao inicializar") }
@@ -82,16 +93,31 @@ public final class LDAPConnection: @unchecked Sendable {
                         ldap_set_option(ld, LDAP_OPT_X_TLS_REQUIRE_CERT, &req)
                         var newCtx: Int32 = 0
                         ldap_set_option(ld, LDAP_OPT_X_TLS_NEWCTX, &newCtx)
+                        if let identity = self.clientIdentity {
+                            let client = ldapstudio_tls_client_create(identity.certificates as CFArray)
+                            self.tlsClient = client
+                            if let client {
+                                let rc = ldapstudio_tls_set_client(ld, client)
+                                if rc != LDAP_OPT_SUCCESS {
+                                    ldap_unbind_ext_s(ld, nil, nil)
+                                    throw LDAPError(code: rc, message: "Não foi possível registrar o certificado de cliente")
+                                }
+                            }
+                        }
                     }
 
                     do {
                         if config.encryption == .startTLS {
                             try Self.check(ld, ldap_start_tls_s(ld, nil, nil))
                         }
+                        try self.checkClientCertificate()
                         try Self.bind(ld, config: config, password: password)
+                        try self.checkClientCertificate()
                     } catch {
+                        // Um erro do certificado de cliente explica melhor a falha do que o erro LDAP.
+                        let certFailure = Result { try self.checkClientCertificate() }.error
                         ldap_unbind_ext_s(ld, nil, nil)
-                        throw error
+                        throw certFailure ?? error
                     }
                     self.ld = ld
                     cont.resume()
@@ -105,6 +131,22 @@ public final class LDAPConnection: @unchecked Sendable {
             supportsPaging = dse.strings("supportedControl").contains(LDAP_CONTROL_PAGEDRESULTS)
         }
     }
+
+    /// Lança erro se o callback TLS não conseguiu apresentar o certificado de cliente.
+    private func checkClientCertificate() throws {
+        guard let c = tlsClient?.pointee else { return }
+        if c.layout_mismatch != 0 {
+            throw LDAPError(code: -1, message: "Certificado de cliente não suportado por esta versão da libldap do macOS",
+                            diagnostic: "a sessão TLS interna não tem o formato esperado")
+        }
+        if c.status != 0 {
+            throw LDAPError(code: -1, message: "O certificado de cliente foi recusado pelo TLS",
+                            diagnostic: ClientCertificates.message(OSStatus(c.status)))
+        }
+    }
+
+    /// Indica se o certificado de cliente foi apresentado no handshake (após conectar).
+    public var clientCertificatePresented: Bool { queue.sync { (tlsClient?.pointee.applied ?? 0) != 0 } }
 
     private static func bind(_ ld: OpaquePointer, config: LDAPConnectionConfig, password: String) throws {
         if config.authMethod == .sasl {
@@ -136,10 +178,16 @@ public final class LDAPConnection: @unchecked Sendable {
             }
         }
 
-        let usesKerberos = SASLMechanism(rawValue: mech)?.usesKerberos ?? false
+        let known = SASLMechanism(rawValue: mech)
+        let usesKerberos = known?.usesKerberos ?? false
+        let isExternal = known == .external
+        if isExternal {
+            try externalBind(ld, authzid: config.saslAuthzID)
+            return
+        }
         // Strings C válidas durante todo o bind.
-        let authcid = strdup(usesKerberos ? "" : config.saslUser)
-        let passwd = strdup(usesKerberos ? "" : password)
+        let authcid = strdup(usesKerberos || isExternal ? "" : config.saslUser)
+        let passwd = strdup(usesKerberos || isExternal ? "" : password)
         let realm = strdup(config.saslRealm)
         let authzid = strdup(config.saslAuthzID)
         defer {
@@ -156,6 +204,29 @@ public final class LDAPConnection: @unchecked Sendable {
                     : "Verifique se o ticket é do realm do servidor e se o principal ldap/\(config.host) existe (ou desative a canonicalização do host)."
                 e = LDAPError(code: e.code, message: e.message,
                               diagnostic: [e.diagnostic, hint].compactMap { $0 }.joined(separator: " — "))
+            }
+            throw e
+        }
+    }
+
+    /// SASL EXTERNAL (RFC 4422, apêndice A) direto, sem Cyrus SASL: a credencial é só o authzid
+    /// opcional; o servidor usa a identidade estabelecida pelo certificado de cliente TLS.
+    /// (O Cyrus recusaria EXTERNAL porque a libldap/SecureTransport da Apple não repassa a
+    /// identidade do certificado para o SASL.)
+    private static func externalBind(_ ld: OpaquePointer, authzid: String) throws {
+        // Credencial sempre presente: vazia quando não há authzid. Credencial *ausente* faz o
+        // servidor responder saslBindInProgress, esperando a resposta inicial (RFC 4513 §5.2.1.2).
+        var bytes = Array(authzid.utf8CString)  // inclui NUL: o ponteiro é válido mesmo vazio
+        let rc: Int32 = bytes.withUnsafeMutableBufferPointer { buf in
+            var cred = berval(bv_len: ber_len_t(buf.count - 1), bv_val: buf.baseAddress)
+            return ldap_sasl_bind_s(ld, "", "EXTERNAL", &cred, nil, nil, nil)
+        }
+        if rc != LDAP_SUCCESS {
+            var e = error(ld, rc)
+            if rc == LDAP_INAPPROPRIATE_AUTH || rc == LDAP_INVALID_CREDENTIALS || rc == LDAP_AUTH_METHOD_NOT_SUPPORTED {
+                e = LDAPError(code: e.code, message: e.message, diagnostic: [e.diagnostic,
+                    "O servidor não aceitou o certificado: verifique se ele exige/aceita certificados de cliente (TLSVerifyClient) e se há olcAuthzRegexp mapeando o subject para uma entrada."]
+                    .compactMap { $0 }.joined(separator: " — "))
             }
             throw e
         }

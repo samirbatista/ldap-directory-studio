@@ -113,8 +113,11 @@ final class BrowserSession: Identifiable {
     var log: [LogEntry] = []
     var errorMessage: String?
 
+    private let password: String
+
     init(config: LDAPConnectionConfig, password: String) {
         self.config = config
+        self.password = password
         self.connection = LDAPConnection(config: config, password: password)
         self.searchParams.sizeLimit = config.sizeLimit
     }
@@ -124,10 +127,15 @@ final class BrowserSession: Identifiable {
     func connect() async {
         state = .connecting
         do {
+            if config.usesClientCertificate {
+                let identity = try await ClientIdentityLoader.load(config)
+                connection = LDAPConnection(config: config, password: password, clientIdentity: identity)
+            }
             try await connection.connect()
             state = .connected
             let who = await connection.whoAmI()
             addLog(.info, "Conectado a \(config.url) — \(config.identityDescription)"
+                   + (connection.clientCertificatePresented ? "\nCertificado de cliente apresentado: \(config.clientCertLabel)" : "")
                    + (who.map { "\nIdentidade no servidor: \($0.isEmpty ? "anônimo" : $0)" } ?? ""))
             await loadRoot()
         } catch {

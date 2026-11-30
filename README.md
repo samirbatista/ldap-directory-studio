@@ -11,6 +11,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | Área | O que faz |
 |---|---|
 | **Conexões** | Várias conexões salvas; LDAP, LDAPS e StartTLS; opção de não validar certificado; bind anônimo, simples ou **SASL**; senha no **Keychain**; botão "Testar conexão" (mostra a identidade autenticada via "Who am I?"); descoberta de base DN pelo Root DSE |
+| **Certificado de cliente** | TLS mútuo com identidade do Keychain (inclui cartões inteligentes) ou arquivo PKCS#12 (.p12, lido só em memória no macOS 15+); serve para **SASL EXTERNAL** e também junto com bind simples/SASL |
 | **SASL / Kerberos** | GSSAPI e GSS-SPNEGO (Kerberos), DIGEST-MD5, CRAM-MD5, PLAIN, NTLM ou qualquer mecanismo do Cyrus SASL; realm, authzid (proxy), propriedades de segurança e opção de não canonicalizar o host; lista os tickets Kerberos atuais e obtém um ticket com principal + senha (como `kinit`), pedindo-o automaticamente ao conectar sem ticket válido |
 | **Árvore (DIT)** | Carregamento sob demanda (`hasSubordinates`/`numSubordinates`), ícones por objectClass, Root DSE, "Ir para DN…", paginação RFC 2696 para diretórios grandes (AD, OpenLDAP com `sizelimit`) |
 | **Editor de entrada** | Tabela atributo/valor com objectClass → RDN → MUST → MAY → operacionais; editar, adicionar e excluir valores; novo atributo com sugestões do schema; valores binários (hex dump, importar/exportar arquivo, prévia de `jpegPhoto`); editor de `userPassword` com hash SSHA/SHA/SSHA-256/SSHA-512; ver como LDIF |
@@ -36,6 +37,34 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
   do campo Mecanismo marca os suportados.
 
 ![Conexão Kerberos](docs/screenshot-kerberos.jpg)
+
+## Certificado de cliente e SASL EXTERNAL
+
+Na seção **Rede** do editor (com LDAPS ou StartTLS), escolha o **Certificado de cliente**:
+
+- **Identidade do Keychain:** lista as identidades (certificado + chave privada) dos seus keychains,
+  inclusive cartões inteligentes/YubiKey PIV. Para um certificado novo, importe-o no Acesso às Chaves.
+- **Arquivo PKCS#12 (.p12/.pfx):** o arquivo é lido a cada conexão; a senha do arquivo fica no
+  Keychain. No macOS 15+ a importação é só em memória (nada é gravado no Keychain).
+
+Com o mecanismo SASL **EXTERNAL**, o servidor autentica pela identidade do certificado (no OpenLDAP,
+`olcTLSVerifyClient` + `olcAuthzRegexp` mapeando o subject para uma entrada). O certificado também
+pode ser usado com bind simples ou outros mecanismos, quando o servidor exige TLS mútuo.
+
+Como funciona: a `libldap` do macOS usa SecureTransport e, nativamente, só procura identidades de
+cliente no **System keychain** (`LDAP_OPT_X_TLS_IDENTITY`) e não aceita arquivos PEM. O app registra
+`LDAP_OPT_X_TLS_CONNECT_CB` e chama `SSLSetCertificate` na sessão antes do handshake
+(`Sources/CLDAPSASL`), o que permite qualquer identidade. Esse callback depende do layout interno da
+sessão TLS da Apple (o `SSLContextRef` é o primeiro campo); o tipo é validado antes do uso e, se
+uma versão futura do macOS mudar isso, a conexão falha com uma mensagem clara em vez de travar.
+O bind EXTERNAL é feito direto (`ldap_sasl_bind_s`, RFC 4422), sem o Cyrus SASL — que recusaria o
+mecanismo porque a libldap da Apple não repassa a identidade do certificado para o SASL.
+
+A validação do certificado do **servidor** usa as configurações de confiança do macOS: para uma
+CA interna, marque-a como confiável no Acesso às Chaves (ou, só em testes, ative "Não validar
+certificado do servidor").
+
+![Certificado de cliente](docs/screenshot-certificado.jpg)
 
 ## Arquitetura
 
@@ -70,14 +99,18 @@ Para desenvolvimento: `swift run LDAPStudio`.
 ## Testes
 
 ```bash
-swift test                                   # testes unitários (DN, LDIF, schema, hashes)
+./scripts/test.sh                            # testes unitários (DN, LDIF, schema, hashes)
 ```
+
+`scripts/test.sh` compila os testes e roda `swift test --skip-build`, repetindo a compilação quando
+ocorre um bug intermitente do build system padrão com o Command Line Tools (*"plugin for module
+'TestingMacros' not found"*: às vezes o plugin fica de fora da lista de plugins resolvidos).
 
 Testes de integração contra um OpenLDAP em Docker:
 
 ```bash
 docker run -d --name ldap-teste -p 3389:389 -e LDAP_DOMAIN=example.org -e LDAP_ADMIN_PASSWORD=admin osixia/openldap:1.5.0
-LDAP_IT=1 swift test
+LDAP_IT=1 ./scripts/test.sh
 ```
 
 Testes SASL/Kerberos (OpenLDAP + KDC MIT, realm `EXAMPLE.ORG`, num container):
@@ -85,22 +118,25 @@ Testes SASL/Kerberos (OpenLDAP + KDC MIT, realm `EXAMPLE.ORG`, num container):
 ```bash
 ./scripts/test-server-sasl.sh
 export KRB5_CONFIG="$PWD/build/krb5-test.conf"
-LDAP_SASL_IT=1 LDAP_SASL_HOST=$(ipconfig getifaddr en0) swift test --filter SASL
+LDAP_SASL_IT=1 LDAP_SASL_HOST=$(ipconfig getifaddr en0) ./scripts/test.sh --filter "SASL|ClientCertificate"
 ```
+
+O mesmo script cria uma PKI de teste em `build/pki` (CA, certificado do servidor e `joao.p12`),
+habilita LDAPS (porta 6637) e StartTLS com verificação opcional de certificado de cliente, e um
+keychain separado em `build/keychain/test.keychain-db` (fora da sua lista de busca) para testar
+identidades vindas do Keychain.
 
 Para GSSAPI o teste usa o IP da rede local, e não `localhost`/`127.0.0.1`: o macOS trata endereços
 de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servidor, abra-o com
 `open --env KRB5_CONFIG="$PWD/build/krb5-test.conf" "build/LDAP Studio.app"`.
-
-Se `swift test` falhar com *"plugin for module 'TestingMacros' not found"*, apague `.build` e
-rode de novo (problema intermitente do Command Line Tools).
 
 ## Observações
 
 - O SDK atual declara `@State` também como macro, e o plugin dela não vem no Command Line Tools;
   por isso o app usa o alias `@ViewState` (ver `Sources/LDAPStudio/ViewState.swift`).
 - Builds de desenvolvimento têm assinatura ad-hoc, que muda a cada compilação: o macOS volta a
-  pedir autorização para o app ler a senha do Keychain. Com uma assinatura estável (Developer ID),
+  pedir autorização (diálogo do sistema) para o app ler senhas do Keychain, e uma recusa aparece
+  no app como "O macOS não liberou a senha…" com o código do erro. Com uma assinatura estável (Developer ID),
   "Sempre permitir" passa a valer. A leitura do Keychain é feita fora da main thread.
 - A `libldap` do sistema é marcada como *deprecated* pela Apple (gera avisos de compilação), mas
   continua presente e funcional. A camada `LDAPKit` isola esse uso caso no futuro se queira trocar
@@ -108,6 +144,6 @@ rode de novo (problema intermitente do Command Line Tools).
 
 ## Ainda não implementado (em relação ao Directory Studio)
 
-SASL EXTERNAL com certificado de cliente TLS, editor de schema (escrita), configuração do ApacheDS, editor de ACI,
+editor de schema (escrita), configuração do ApacheDS, editor de ACI,
 favoritos/buscas salvas entre sessões, comparação de entradas, drag & drop para mover entradas,
 editor LDIF com syntax highlighting e execução parcial.

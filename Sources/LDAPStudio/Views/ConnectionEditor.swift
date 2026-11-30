@@ -12,6 +12,7 @@ struct ConnectionEditor: View {
     @ViewState private var namingContexts: [String] = []
     @ViewState private var serverMechanisms: [String] = []
     @ViewState private var showTicketSheet = false
+    @ViewState private var p12Password = ""
 
     init(config: LDAPConnectionConfig) {
         _config = State(initialValue: config)
@@ -36,6 +37,9 @@ struct ConnectionEditor: View {
                     }
                     if config.encryption != .none {
                         Toggle("Não validar certificado do servidor (inseguro)", isOn: $config.trustAllCertificates)
+                    }
+                    if config.encryption != .none || config.clientCertSource != .none {
+                        ClientCertificateSection(config: $config, p12Password: $p12Password)
                     }
                     Stepper("Timeout: \(config.timeoutSeconds) s", value: $config.timeoutSeconds, in: 1...300)
                 }
@@ -67,7 +71,12 @@ struct ConnectionEditor: View {
                                 .menuIndicator(.hidden)
                                 .fixedSize()
                         }
-                        if config.usesKerberos {
+                        if config.isExternal {
+                            Label("Autentica pelo certificado de cliente TLS (seção Rede). Use LDAPS ou StartTLS.",
+                                  systemImage: "person.text.rectangle")
+                                .font(.callout)
+                                .foregroundStyle(config.clientCertSource == .none || config.encryption == .none ? .orange : .secondary)
+                        } else if config.usesKerberos {
                             TextField("Principal Kerberos", text: $config.kerberosPrincipal, prompt: Text("joao@EXEMPLO.COM (opcional)"))
                             KerberosTicketsRow(principal: config.kerberosPrincipal) { showTicketSheet = true }
                         } else {
@@ -132,6 +141,8 @@ struct ConnectionEditor: View {
                     .keyboardShortcut(.cancelAction)
                 Button(isNew ? "Adicionar" : "Salvar") {
                     model.store.upsert(config, password: password.isEmpty ? nil : password)
+                    model.store.setPKCS12Password(config.clientCertSource == .pkcs12 && !p12Password.isEmpty ? p12Password : nil,
+                                                  for: config.id, keep: config.clientCertSource == .pkcs12)
                     model.selectedConnectionID = config.id
                     dismiss()
                 }
@@ -150,25 +161,33 @@ struct ConnectionEditor: View {
             if config.needsPassword, let saved = await model.store.savedPasswordAsync(for: config.id) {
                 if password.isEmpty { password = saved }
             }
+            if config.clientCertSource == .pkcs12 {
+                let account = ClientIdentityLoader.p12Account(config.id)
+                if let saved = await Task.detached(operation: { Keychain.get(account: account) }).value, p12Password.isEmpty {
+                    p12Password = saved
+                }
+            }
         }
     }
 
-    private func makeConnection() -> LDAPConnection {
-        LDAPConnection(config: config, password: password)
+    private func makeConnection() async throws -> LDAPConnection {
+        let identity = try await ClientIdentityLoader.load(config, p12Password: p12Password.isEmpty ? nil : p12Password)
+        return LDAPConnection(config: config, password: password, clientIdentity: identity)
     }
 
     private func test() async {
         testing = true
         defer { testing = false }
-        let c = makeConnection()
         do {
+            let c = try await makeConnection()
             try await c.connect()
             let dse = try await c.rootDSE()
             namingContexts = dse.strings("namingContexts")
             serverMechanisms = dse.strings("supportedSASLMechanisms")
             let vendor = dse.first("vendorName").map { " — \($0) \(dse.first("vendorVersion") ?? "")" } ?? ""
             let who = await c.whoAmI().map { $0.isEmpty ? "\nAutenticado como: anônimo" : "\nAutenticado como: \($0)" } ?? ""
-            testResult = (true, "Conexão e autenticação bem-sucedidas\(vendor)\(who)")
+            let cert = c.clientCertificatePresented ? "\nCertificado de cliente apresentado no TLS" : ""
+            testResult = (true, "Conexão e autenticação bem-sucedidas\(vendor)\(who)\(cert)")
             await c.disconnect()
         } catch {
             testResult = (false, error.localizedDescription)
