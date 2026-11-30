@@ -87,6 +87,7 @@ struct SessionDetailView: View {
                 case .entry: EntryEditorView(session: session)
                 case .search: SearchView(session: session)
                 case .schema: SchemaBrowserView(session: session)
+                case .access: AccessControlView(session: session)
                 case .log: LogView(session: session)
                 }
             }

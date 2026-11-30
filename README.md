@@ -18,6 +18,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **Operações** | Nova entrada (modelos + escolha de object classes + formulário gerado a partir dos atributos obrigatórios), renomear/mover (modrdn), excluir (inclusive subárvore recursiva) |
 | **Busca** | Base, filtro, escopo, atributos, limite; filtros prontos; histórico; resultados em tabela com detalhes; "Mostrar na árvore"; exportar LDIF/CSV |
 | **Esquema** | Navegador de object classes, tipos de atributo, sintaxes e regras de comparação, com links entre definições, herança de MUST, subclasses e "usado por" |
+| **Editor de ACI** | OpenLDAP: regras `olcAccess` de cada banco do cn=config (alvo, cláusulas `by`, nível/privilégios, controle), reordenação e **simulador de acesso**; 389-DS/Red Hat DS/Oracle DSEE: ACIs do atributo `aci` (alvos, allow/deny, direitos, bind rules) com **direitos efetivos** calculados pelo servidor |
 | **Editor de esquema** | Criar, editar e duplicar tipos de atributo e object classes com validação (OID, nomes, SUP, sintaxe, regras, MUST/MAY, coerência estrutural/auxiliar), prévia RFC 4512 e OID 2.25 gerado; grava no `cn=config` do OpenLDAP (entrada nova ou existente) ou no subschema (RFC 4512); exporta LDIF e `.schema` |
 | **LDIF** | Exportar entrada/um nível/subárvore; importar (content, add, modify, delete, modrdn) com resumo de erros |
 | **Log** | Modificações em formato LDIF, buscas, erros; salvar como LDIF |
@@ -92,6 +93,31 @@ base DN `cn=config`). **Exportar** copia a definição, gera o LDIF da alteraç�
 
 ![Editor de esquema](docs/screenshot-editor-schema.jpg)
 
+## Editor de ACI
+
+A aba **Acesso** se adapta ao servidor:
+
+- **OpenLDAP (`olcAccess`)** — conecte ao cn=config (ex.: `cn=admin,cn=config`, base `cn=config`).
+  Escolha o banco (frontend, cn=config ou cada `olcDatabase` com seu sufixo) e edite as regras
+  `to <alvo> by <quem> <acesso> [controle]`: DN com estilo (base/one/subtree/children/regex),
+  filtro, atributos, várias condições por cláusula (`*`, anonymous, users, self, dn, group,
+  dnattr, set, ssf…), níveis `none…manage` ou privilégios (`=rsc`), e `stop/continue/break`.
+  As regras podem ser reordenadas (a primeira que corresponde vence). O **simulador** mostra, para
+  uma entrada/atributo/usuário, qual regra e qual `by` decidem e o acesso resultante — sem gravar
+  nada. Ele segue `slapd.access(5)` (rootDN, frontend depois do banco, `by * none` implícito) e
+  avisa quando a decisão depende de algo que só o servidor avalia (filtro, grupo, set, ssf).
+  Antes de gravar, o app avisa se a mudança tira o seu próprio acesso — em especial no banco
+  `cn=config`. Os testes conferem o simulador contra o comportamento real do slapd.
+- **389-DS / Red Hat DS / Oracle DSEE (`aci`)** — escolha a entrada e edite suas ACIs: alvos
+  (`target`, `targetattr`, `targetfilter`, `targetscope`…, com `=`/`!=`), permissões
+  `allow`/`deny` com os direitos e bind rules (`userdn`, `groupdn`, `roledn`, `userattr`, `ip`,
+  `dns`, `authmethod`, `ssf`, dia/horário) unidas por `and`/`or`; expressões mais complexas são
+  editadas como texto. **Direitos efetivos** usa o controle Get Effective Rights para mostrar o
+  que um usuário (ou anônimo) pode fazer na entrada e em cada atributo, calculado pelo servidor.
+
+Regras/ACIs que o editor não reconhece bloqueiam a gravação daquela entrada (para não serem
+perdidas) e continuam editáveis pelo LDIF. O formato `ACIItem` do ApacheDS não é suportado.
+
 ## Arquitetura
 
 ```
@@ -153,6 +179,16 @@ habilita LDAPS (porta 6637) e StartTLS com verificação opcional de certificado
 keychain separado em `build/keychain/test.keychain-db` (fora da sua lista de busca) para testar
 identidades vindas do Keychain.
 
+Testes de ACI no 389-DS (imagem amd64, roda emulada no Apple Silicon):
+
+```bash
+docker run -d --platform linux/amd64 --name ds389-teste -p 3391:3389 \
+  -e DS_DM_PASSWORD=admin-teste -e DS_SUFFIX_NAME=dc=example,dc=com 389ds/dirsrv:latest
+docker exec ds389-teste dsconf localhost backend create --suffix dc=example,dc=com \
+  --be-name userRoot --create-suffix --create-entries
+LDAP_389_IT=1 ./scripts/test.sh --filter DSACI
+```
+
 Para GSSAPI o teste usa o IP da rede local, e não `localhost`/`127.0.0.1`: o macOS trata endereços
 de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servidor, abra-o com
 `open --env KRB5_CONFIG="$PWD/build/krb5-test.conf" "build/LDAP Studio.app"`.
@@ -161,6 +197,7 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
 
 - O SDK atual declara `@State` também como macro, e o plugin dela não vem no Command Line Tools;
   por isso o app usa o alias `@ViewState` (ver `Sources/LDAPStudio/ViewState.swift`).
+- Para assinar com uma identidade estável: `CODESIGN_IDENTITY="<nome>" ./scripts/build-app.sh`.
 - Builds de desenvolvimento têm assinatura ad-hoc, que muda a cada compilação: o macOS volta a
   pedir autorização (diálogo do sistema) para o app ler senhas do Keychain, e uma recusa aparece
   no app como "O macOS não liberou a senha…" com o código do erro. Com uma assinatura estável (Developer ID),
@@ -171,6 +208,5 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
 
 ## Ainda não implementado (em relação ao Directory Studio)
 
-configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, editor de ACI,
-favoritos/buscas salvas entre sessões, comparação de entradas, drag & drop para mover entradas,
+configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), favoritos/buscas salvas entre sessões, comparação de entradas, drag & drop para mover entradas,
 editor LDIF com syntax highlighting e execução parcial.

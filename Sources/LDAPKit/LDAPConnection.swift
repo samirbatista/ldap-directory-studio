@@ -257,7 +257,8 @@ public final class LDAPConnection: @unchecked Sendable {
 
     public func search(
         base: String, scope: LDAPScope = .subtree, filter: String = "(objectClass=*)",
-        attributes: [String] = ["*"], sizeLimit: Int? = nil, paged: Bool = true
+        attributes: [String] = ["*"], sizeLimit: Int? = nil, paged: Bool = true,
+        controls: [RequestControl] = []
     ) async throws -> LDAPSearchResult {
         let limit = sizeLimit ?? config.sizeLimit
         let pageSize = (paged && supportsPaging && config.pageSize > 0) ? config.pageSize : 0
@@ -269,7 +270,7 @@ public final class LDAPConnection: @unchecked Sendable {
             do {
                 return try await run { ld in
                     try Self.doSearch(ld, base: base, scope: scope, filter: filter, attributes: attributes,
-                                      sizeLimit: limit, pageSize: pageSize, timeout: timeout)
+                                      sizeLimit: limit, pageSize: pageSize, timeout: timeout, controls: controls)
                 }
             } catch let e as LDAPError where (e.code == LDAP_BUSY || e.code == LDAP_UNAVAILABLE) && attempt < 3 {
                 attempt += 1
@@ -280,8 +281,28 @@ public final class LDAPConnection: @unchecked Sendable {
 
     private static func doSearch(
         _ ld: OpaquePointer, base: String, scope: LDAPScope, filter: String, attributes: [String],
-        sizeLimit: Int, pageSize: Int, timeout: Int
+        sizeLimit: Int, pageSize: Int, timeout: Int, controls: [RequestControl] = []
     ) throws -> LDAPSearchResult {
+        // Controles extras da requisição (ex.: Get Effective Rights), repetidos em cada página.
+        var extraCtrls: [UnsafeMutablePointer<LDAPControl>?] = []
+        defer { extraCtrls.forEach { ldap_control_free($0) } }
+        for c in controls {
+            var ctrl: UnsafeMutablePointer<LDAPControl>? = nil
+            let rc: Int32
+            if let value = c.value {
+                var bytes = Array(value) + [0]  // ponteiro válido mesmo com valor vazio
+                rc = bytes.withUnsafeMutableBufferPointer { buf -> Int32 in
+                    buf.withMemoryRebound(to: CChar.self) { cbuf in
+                        var bv = berval(bv_len: ber_len_t(value.count), bv_val: cbuf.baseAddress)
+                        return ldap_control_create(c.oid, c.critical ? 1 : 0, &bv, 1, &ctrl)  // dupval=1: copia
+                    }
+                }
+            } else {
+                rc = ldap_control_create(c.oid, c.critical ? 1 : 0, nil, 1, &ctrl)
+            }
+            try check(ld, rc)
+            extraCtrls.append(ctrl)
+        }
         let attrs = CStringArray(attributes)
         var entries: [LDAPEntry] = []
         var referrals: [String] = []
@@ -296,7 +317,7 @@ public final class LDAPConnection: @unchecked Sendable {
             }
             defer { if pageCtrl != nil { ldap_control_free(pageCtrl) } }
 
-            var serverCtrls: [UnsafeMutablePointer<LDAPControl>?] = [pageCtrl, nil]
+            var serverCtrls: [UnsafeMutablePointer<LDAPControl>?] = extraCtrls + (pageCtrl.map { [$0] } ?? []) + [nil]
             var res: OpaquePointer? = nil
             var tv = timeval(tv_sec: timeout * 4, tv_usec: 0)
             // Com paginação os parâmetros precisam ser idênticos em todas as páginas (RFC 2696),
@@ -304,7 +325,7 @@ public final class LDAPConnection: @unchecked Sendable {
             let serverLimit = pageCtrl == nil ? sizeLimit : 0
             let rc = serverCtrls.withUnsafeMutableBufferPointer { ctrls in
                 ldap_search_ext_s(ld, base, scope.rawValue, filter, attrs.pointer, 0,
-                                  pageCtrl == nil ? nil : ctrls.baseAddress, nil, &tv,
+                                  ctrls.count == 1 ? nil : ctrls.baseAddress, nil, &tv,
                                   Int32(serverLimit), &res)
             }
             defer { if res != nil { ldap_msgfree(res) } }

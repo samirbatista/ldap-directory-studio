@@ -286,6 +286,16 @@ public struct LDAPSearchResult: Sendable {
     public var referrals: [String]
 }
 
+/// Controle LDAP enviado com a requisição (RFC 4511 §4.1.11).
+public struct RequestControl: Sendable, Hashable {
+    public var oid: String
+    public var value: Data?
+    public var critical: Bool
+    public init(oid: String, value: Data? = nil, critical: Bool = false) {
+        self.oid = oid; self.value = value; self.critical = critical
+    }
+}
+
 public struct LDAPModification: Sendable, Hashable {
     public enum Operation: Sendable, Hashable { case add, delete, replace }
     public var operation: Operation

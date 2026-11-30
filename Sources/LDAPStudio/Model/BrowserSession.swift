@@ -59,13 +59,14 @@ struct LogEntry: Identifiable, Hashable {
 }
 
 enum DetailMode: String, CaseIterable, Identifiable {
-    case entry = "Entrada", search = "Busca", schema = "Esquema", log = "Log"
+    case entry = "Entrada", search = "Busca", schema = "Esquema", access = "Acesso", log = "Log"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .entry: return "doc.text"
         case .search: return "magnifyingglass"
         case .schema: return "list.bullet.rectangle"
+        case .access: return "lock.shield"
         case .log: return "clock.arrow.circlepath"
         }
     }

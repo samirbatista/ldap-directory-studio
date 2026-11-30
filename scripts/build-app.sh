@@ -37,5 +37,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP"
+# Assinatura: ad-hoc por padrão. Com uma identidade estável (ex.: CODESIGN_IDENTITY="Apple Development: …"
+# ou um certificado autoassinado de assinatura de código), o "Sempre permitir" do Keychain deixa de
+# ser pedido de novo a cada build.
+codesign --force --deep --sign "${CODESIGN_IDENTITY:--}" "$APP"
 echo "OK: $APP"
