@@ -1,0 +1,107 @@
+import LDAPKit
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(AppModel.self) private var model
+    @ViewState private var columnVisibility = NavigationSplitViewVisibility.all
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            ConnectionsSidebar()
+                .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 320)
+        } content: {
+            Group {
+                if let session = model.selectedSession {
+                    DITTreeView(session: session)
+                } else {
+                    ContentUnavailableView("Nenhuma conexão aberta", systemImage: "network",
+                                           description: Text("Selecione uma conexão e clique em Conectar."))
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 600)
+        } detail: {
+            if let session = model.selectedSession {
+                SessionDetailView(session: session)
+            } else {
+                WelcomeView()
+            }
+        }
+        .focusedSceneValue(\.session, model.selectedSession)
+        .navigationTitle(model.selectedSession?.config.name ?? "LDAP Studio")
+        .sheet(item: $model.editing) { config in
+            ConnectionEditor(config: config)
+        }
+        .sheet(item: $model.passwordPrompt) { config in
+            PasswordPrompt(config: config)
+        }
+    }
+}
+
+struct WelcomeView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "point.3.connected.trianglepath.dotted")
+                .font(.system(size: 56))
+                .foregroundStyle(.tint)
+            Text("LDAP Studio").font(.largeTitle.bold())
+            Text("Navegador e editor de diretórios LDAP nativo para macOS.")
+                .foregroundStyle(.secondary)
+            Button("Nova conexão…") { model.newConnection() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct SessionDetailView: View {
+    @Bindable var session: BrowserSession
+
+    var body: some View {
+        Group {
+            switch session.state {
+            case .connecting:
+                ProgressView("Conectando a \(session.config.url)…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .failed(let msg):
+                ContentUnavailableView {
+                    Label("Falha na conexão", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(msg).textSelection(.enabled)
+                } actions: {
+                    Button("Tentar novamente") { Task { await session.connect() } }
+                }
+            case .disconnected:
+                ContentUnavailableView("Desconectado", systemImage: "bolt.horizontal.circle")
+            case .connected:
+                switch session.detailMode {
+                case .entry: EntryEditorView(session: session)
+                case .search: SearchView(session: session)
+                case .schema: SchemaBrowserView(schema: session.schema)
+                case .log: LogView(session: session)
+                }
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("Modo", selection: $session.detailMode) {
+                    ForEach(DetailMode.allCases) { m in
+                        Label(m.rawValue, systemImage: m.symbol).tag(m)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelStyle(.titleAndIcon)
+                .disabled(session.state != .connected)
+            }
+        }
+        .alert("Erro LDAP", isPresented: Binding(get: { session.errorMessage != nil },
+                                                  set: { if !$0 { session.errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(session.errorMessage ?? "")
+        }
+    }
+}

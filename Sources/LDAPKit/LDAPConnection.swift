@@ -1,0 +1,417 @@
+import Foundation
+import ldap
+
+/// Wrapper sobre a libldap (OpenLDAP) do macOS.
+///
+/// Todas as chamadas são síncronas na libldap, então são serializadas numa fila
+/// própria e expostas como `async` para não bloquear a UI.
+public final class LDAPConnection: @unchecked Sendable {
+    public let config: LDAPConnectionConfig
+    private let queue: DispatchQueue
+    private var ld: OpaquePointer?
+    private var password: String
+
+    public private(set) var supportsPaging = false
+
+    public init(config: LDAPConnectionConfig, password: String) {
+        self.config = config
+        self.password = password
+        self.queue = DispatchQueue(label: "ldap.connection.\(config.id.uuidString)")
+    }
+
+    deinit {
+        if let ld { ldap_unbind_ext_s(ld, nil, nil) }
+    }
+
+    // MARK: - Execução na fila
+
+    private func run<T: Sendable>(_ body: @escaping @Sendable (OpaquePointer) throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { cont in
+            queue.async { [self] in
+                guard let ld = self.ld else {
+                    cont.resume(throwing: LDAPError.notConnected())
+                    return
+                }
+                do { cont.resume(returning: try body(ld)) } catch { cont.resume(throwing: error) }
+            }
+        }
+    }
+
+    private static func error(_ ld: OpaquePointer?, _ rc: Int32) -> LDAPError {
+        let msg = String(cString: ldap_err2string(rc))
+        var diag: String?
+        if let ld {
+            var p: UnsafeMutablePointer<CChar>?
+            if ldap_get_option(ld, LDAP_OPT_DIAGNOSTIC_MESSAGE, &p) == LDAP_OPT_SUCCESS, let p {
+                diag = String(cString: p)
+                ldap_memfree(p)
+            }
+        }
+        return LDAPError(code: rc, message: msg, diagnostic: diag)
+    }
+
+    private static func check(_ ld: OpaquePointer?, _ rc: Int32) throws {
+        if rc != LDAP_SUCCESS { throw error(ld, rc) }
+    }
+
+    public var isConnected: Bool { queue.sync { ld != nil } }
+
+    // MARK: - Conexão
+
+    public func connect() async throws {
+        let config = self.config
+        let password = self.password
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            queue.async { [self] in
+                do {
+                    if let old = self.ld { ldap_unbind_ext_s(old, nil, nil); self.ld = nil }
+                    var handle: OpaquePointer?
+                    try Self.check(nil, ldap_initialize(&handle, config.url))
+                    guard let ld = handle else { throw LDAPError(code: -1, message: "Falha ao inicializar") }
+
+                    var version = LDAP_VERSION3
+                    ldap_set_option(ld, LDAP_OPT_PROTOCOL_VERSION, &version)
+                    ldap_set_option(ld, LDAP_OPT_REFERRALS, nil) // LDAP_OPT_OFF
+                    var tv = timeval(tv_sec: config.timeoutSeconds, tv_usec: 0)
+                    ldap_set_option(ld, LDAP_OPT_NETWORK_TIMEOUT, &tv)
+                    ldap_set_option(ld, LDAP_OPT_TIMEOUT, &tv)
+
+                    if config.encryption != .none {
+                        var req = config.trustAllCertificates ? LDAP_OPT_X_TLS_NEVER : LDAP_OPT_X_TLS_DEMAND
+                        ldap_set_option(ld, LDAP_OPT_X_TLS_REQUIRE_CERT, &req)
+                        var newCtx: Int32 = 0
+                        ldap_set_option(ld, LDAP_OPT_X_TLS_NEWCTX, &newCtx)
+                    }
+
+                    do {
+                        if config.encryption == .startTLS {
+                            try Self.check(ld, ldap_start_tls_s(ld, nil, nil))
+                        }
+                        try Self.bind(ld, config: config, password: password)
+                    } catch {
+                        ldap_unbind_ext_s(ld, nil, nil)
+                        throw error
+                    }
+                    self.ld = ld
+                    cont.resume()
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+        // Detecta suporte a paginação (RFC 2696).
+        if let dse = try? await rootDSE() {
+            supportsPaging = dse.strings("supportedControl").contains(LDAP_CONTROL_PAGEDRESULTS)
+        }
+    }
+
+    private static func bind(_ ld: OpaquePointer, config: LDAPConnectionConfig, password: String) throws {
+        let dn = config.authMethod == .anonymous ? "" : config.bindDN
+        let pw = config.authMethod == .anonymous ? "" : password
+        var bytes = Array(pw.utf8CString.dropLast()) // sem o NUL final
+        let rc: Int32 = bytes.withUnsafeMutableBufferPointer { buf in
+            var cred = berval(bv_len: ber_len_t(buf.count), bv_val: buf.baseAddress)
+            return ldap_sasl_bind_s(ld, dn, nil /* LDAP_SASL_SIMPLE */, &cred, nil, nil, nil)
+        }
+        try check(ld, rc)
+    }
+
+    public func disconnect() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                if let ld = self.ld { ldap_unbind_ext_s(ld, nil, nil) }
+                self.ld = nil
+                cont.resume()
+            }
+        }
+    }
+
+    // MARK: - Busca
+
+    public func search(
+        base: String, scope: LDAPScope = .subtree, filter: String = "(objectClass=*)",
+        attributes: [String] = ["*"], sizeLimit: Int? = nil, paged: Bool = true
+    ) async throws -> LDAPSearchResult {
+        let limit = sizeLimit ?? config.sizeLimit
+        let pageSize = (paged && supportsPaging && config.pageSize > 0) ? config.pageSize : 0
+        let timeout = config.timeoutSeconds
+        return try await run { ld in
+            try Self.doSearch(ld, base: base, scope: scope, filter: filter, attributes: attributes,
+                              sizeLimit: limit, pageSize: pageSize, timeout: timeout)
+        }
+    }
+
+    private static func doSearch(
+        _ ld: OpaquePointer, base: String, scope: LDAPScope, filter: String, attributes: [String],
+        sizeLimit: Int, pageSize: Int, timeout: Int
+    ) throws -> LDAPSearchResult {
+        let attrs = CStringArray(attributes)
+        var entries: [LDAPEntry] = []
+        var referrals: [String] = []
+        var truncated = false
+        var cookie: UnsafeMutablePointer<berval>? = nil
+        defer { if cookie != nil { ber_bvfree(cookie) } }
+
+        repeat {
+            var pageCtrl: UnsafeMutablePointer<LDAPControl>? = nil
+            if pageSize > 0 {
+                try check(ld, ldap_create_page_control(ld, ber_int_t(pageSize), cookie, 0, &pageCtrl))
+            }
+            defer { if pageCtrl != nil { ldap_control_free(pageCtrl) } }
+
+            var serverCtrls: [UnsafeMutablePointer<LDAPControl>?] = [pageCtrl, nil]
+            var res: OpaquePointer? = nil
+            var tv = timeval(tv_sec: timeout * 4, tv_usec: 0)
+            // Com paginação os parâmetros precisam ser idênticos em todas as páginas (RFC 2696),
+            // então o limite é aplicado no cliente; sem paginação, o servidor aplica o limite.
+            let serverLimit = pageCtrl == nil ? sizeLimit : 0
+            let rc = serverCtrls.withUnsafeMutableBufferPointer { ctrls in
+                ldap_search_ext_s(ld, base, scope.rawValue, filter, attrs.pointer, 0,
+                                  pageCtrl == nil ? nil : ctrls.baseAddress, nil, &tv,
+                                  Int32(serverLimit), &res)
+            }
+            defer { if res != nil { ldap_msgfree(res) } }
+
+            if rc != LDAP_SUCCESS && rc != LDAP_SIZELIMIT_EXCEEDED && rc != LDAP_PARTIAL_RESULTS
+                && rc != LDAP_REFERRAL {
+                throw error(ld, rc)
+            }
+            if rc == LDAP_SIZELIMIT_EXCEEDED { truncated = true }
+            guard let res else { break }
+
+            entries.append(contentsOf: parseEntries(ld, res))
+            referrals.append(contentsOf: parseReferences(ld, res))
+
+            if cookie != nil { ber_bvfree(cookie); cookie = nil }
+            if pageSize > 0 && !truncated {
+                var errcode: Int32 = 0
+                var retCtrls: UnsafeMutablePointer<UnsafeMutablePointer<LDAPControl>?>? = nil
+                ldap_parse_result(ld, res, &errcode, nil, nil, nil, &retCtrls, 0)
+                if let retCtrls {
+                    if let pc = ldap_control_find(LDAP_CONTROL_PAGEDRESULTS, retCtrls, nil) {
+                        var count: ber_int_t = 0
+                        var newCookie = berval(bv_len: 0, bv_val: nil)
+                        if ldap_parse_pageresponse_control(ld, pc, &count, &newCookie) == LDAP_SUCCESS,
+                           newCookie.bv_len > 0 {
+                            cookie = ber_bvdup(&newCookie)
+                        }
+                        if newCookie.bv_val != nil { ber_memfree(newCookie.bv_val) }
+                    }
+                    ldap_controls_free(retCtrls)
+                }
+            }
+            if sizeLimit > 0 && entries.count >= sizeLimit && (cookie != nil || entries.count > sizeLimit) {
+                truncated = true
+                entries = Array(entries.prefix(sizeLimit))
+                if let c = cookie {
+                    // Cancela a busca paginada no servidor (página de tamanho 0).
+                    var cancel: UnsafeMutablePointer<LDAPControl>? = nil
+                    if ldap_create_page_control(ld, 0, c, 0, &cancel) == LDAP_SUCCESS {
+                        var ctrls: [UnsafeMutablePointer<LDAPControl>?] = [cancel, nil]
+                        var r2: OpaquePointer? = nil
+                        _ = ctrls.withUnsafeMutableBufferPointer {
+                            ldap_search_ext_s(ld, base, scope.rawValue, filter, attrs.pointer, 0, $0.baseAddress, nil, nil, 0, &r2)
+                        }
+                        if r2 != nil { ldap_msgfree(r2) }
+                        ldap_control_free(cancel)
+                    }
+                }
+                break
+            }
+        } while cookie != nil
+
+        return LDAPSearchResult(entries: entries, truncated: truncated, referrals: referrals)
+    }
+
+    private static func parseEntries(_ ld: OpaquePointer, _ res: OpaquePointer) -> [LDAPEntry] {
+        var out: [LDAPEntry] = []
+        var msg = ldap_first_entry(ld, res)
+        while let e = msg {
+            var dn = ""
+            if let c = ldap_get_dn(ld, e) { dn = String(cString: c); ldap_memfree(c) }
+            var attrs: [LDAPAttribute] = []
+            var ber: OpaquePointer? = nil
+            var a = ldap_first_attribute(ld, e, &ber)
+            while let name = a {
+                var values: [Data] = []
+                if let vals = ldap_get_values_len(ld, e, name) {
+                    let n = Int(ldap_count_values_len(vals))
+                    for i in 0..<n {
+                        if let bv = vals[i]?.pointee {
+                            if let p = bv.bv_val, bv.bv_len > 0 {
+                                values.append(Data(bytes: p, count: Int(bv.bv_len)))
+                            } else {
+                                values.append(Data())
+                            }
+                        }
+                    }
+                    ldap_value_free_len(vals)
+                }
+                attrs.append(LDAPAttribute(name: String(cString: name), values: values))
+                ldap_memfree(name)
+                a = ldap_next_attribute(ld, e, ber)
+            }
+            if ber != nil { ber_free(ber, 0) }
+            out.append(LDAPEntry(dn: dn, attributes: attrs))
+            msg = ldap_next_entry(ld, e)
+        }
+        return out
+    }
+
+    private static func parseReferences(_ ld: OpaquePointer, _ res: OpaquePointer) -> [String] {
+        var out: [String] = []
+        var msg = ldap_first_reference(ld, res)
+        while let r = msg {
+            var refs: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>? = nil
+            if ldap_parse_reference(ld, r, &refs, nil, 0) == LDAP_SUCCESS, let refs {
+                var i = 0
+                while let s = refs[i] { out.append(String(cString: s)); i += 1 }
+                ber_memvfree(UnsafeMutablePointer<UnsafeMutableRawPointer?>(OpaquePointer(refs)))
+            }
+            msg = ldap_next_reference(ld, r)
+        }
+        return out
+    }
+
+    // MARK: - Leitura auxiliar
+
+    public func rootDSE() async throws -> LDAPEntry {
+        let r = try await search(base: "", scope: .base, filter: "(objectClass=*)",
+                                 attributes: ["*", "+"], sizeLimit: 1, paged: false)
+        return r.entries.first ?? LDAPEntry(dn: "", attributes: [])
+    }
+
+    public func entry(_ dn: String, attributes: [String] = ["*", "+"]) async throws -> LDAPEntry? {
+        do {
+            return try await search(base: dn, scope: .base, filter: "(objectClass=*)", attributes: attributes,
+                                    sizeLimit: 1, paged: false).entries.first
+        } catch let e as LDAPError where e.code == LDAP_NO_SUCH_OBJECT {
+            return nil
+        }
+    }
+
+    public func children(of dn: String, attributes: [String] = ["objectClass", "hasSubordinates", "numSubordinates"])
+        async throws -> LDAPSearchResult {
+        try await search(base: dn, scope: .oneLevel, filter: "(objectClass=*)", attributes: attributes)
+    }
+
+    // MARK: - Escrita
+
+    public func add(dn: String, attributes: [LDAPAttribute]) async throws {
+        let mods = attributes.map { LDAPModification(.add, $0.name, $0.values) }
+        try await run { ld in
+            let m = CModArray(mods)
+            try Self.check(ld, ldap_add_ext_s(ld, dn, m.pointer, nil, nil))
+        }
+    }
+
+    public func modify(dn: String, modifications: [LDAPModification]) async throws {
+        guard !modifications.isEmpty else { return }
+        try await run { ld in
+            let m = CModArray(modifications)
+            try Self.check(ld, ldap_modify_ext_s(ld, dn, m.pointer, nil, nil))
+        }
+    }
+
+    public func delete(dn: String) async throws {
+        try await run { ld in try Self.check(ld, ldap_delete_ext_s(ld, dn, nil, nil)) }
+    }
+
+    /// Exclui a entrada e toda a subárvore abaixo dela. Retorna quantas entradas foram removidas.
+    @discardableResult
+    public func deleteRecursive(dn: String) async throws -> Int {
+        var count = 0
+        let kids = try await search(base: dn, scope: .oneLevel, filter: "(objectClass=*)",
+                                    attributes: ["1.1"], sizeLimit: 0)
+        for child in kids.entries {
+            count += try await deleteRecursive(dn: child.dn)
+        }
+        try await delete(dn: dn)
+        return count + 1
+    }
+
+    public func rename(dn: String, newRDN: String, newParent: String?, deleteOldRDN: Bool) async throws {
+        try await run { ld in
+            try Self.check(ld, ldap_rename_s(ld, dn, newRDN, newParent, deleteOldRDN ? 1 : 0, nil, nil))
+        }
+    }
+}
+
+// MARK: - Helpers de memória C
+
+/// `char **` terminado em NULL, liberado no deinit.
+final class CStringArray {
+    let pointer: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+    private let count: Int
+
+    init(_ strings: [String]) {
+        count = strings.count
+        pointer = .allocate(capacity: strings.count + 1)
+        for (i, s) in strings.enumerated() { pointer[i] = strdup(s) }
+        pointer[strings.count] = nil
+    }
+
+    deinit {
+        for i in 0..<count { free(pointer[i]) }
+        pointer.deallocate()
+    }
+}
+
+/// `LDAPMod **` terminado em NULL, com valores binários (LDAP_MOD_BVALUES).
+final class CModArray {
+    let pointer: UnsafeMutablePointer<UnsafeMutablePointer<LDAPMod>?>
+    private var allocations: [UnsafeMutableRawPointer] = []
+    private var mods: [UnsafeMutablePointer<LDAPMod>] = []
+    private var bervals: [UnsafeMutablePointer<berval>] = []
+    private var bvArrays: [UnsafeMutablePointer<UnsafeMutablePointer<berval>?>] = []
+    private var names: [UnsafeMutablePointer<CChar>] = []
+
+    init(_ modifications: [LDAPModification]) {
+        pointer = .allocate(capacity: modifications.count + 1)
+        for (i, m) in modifications.enumerated() {
+            let mod = UnsafeMutablePointer<LDAPMod>.allocate(capacity: 1)
+            mod.initialize(to: LDAPMod())
+            let op: Int32
+            switch m.operation {
+            case .add: op = LDAP_MOD_ADD
+            case .delete: op = LDAP_MOD_DELETE
+            case .replace: op = LDAP_MOD_REPLACE
+            }
+            mod.pointee.mod_op = op | LDAP_MOD_BVALUES
+            let name = strdup(m.attribute)!
+            names.append(name)
+            mod.pointee.mod_type = name
+
+            if m.values.isEmpty && m.operation != .add {
+                mod.pointee.mod_vals.modv_bvals = nil
+            } else {
+                let arr = UnsafeMutablePointer<UnsafeMutablePointer<berval>?>.allocate(capacity: m.values.count + 1)
+                for (j, v) in m.values.enumerated() {
+                    let bv = UnsafeMutablePointer<berval>.allocate(capacity: 1)
+                    let raw = UnsafeMutableRawPointer.allocate(byteCount: max(v.count, 1), alignment: 1)
+                    v.copyBytes(to: raw.assumingMemoryBound(to: UInt8.self), count: v.count)
+                    allocations.append(raw)
+                    bv.initialize(to: berval(bv_len: ber_len_t(v.count),
+                                             bv_val: raw.assumingMemoryBound(to: CChar.self)))
+                    bervals.append(bv)
+                    arr[j] = bv
+                }
+                arr[m.values.count] = nil
+                bvArrays.append(arr)
+                mod.pointee.mod_vals.modv_bvals = arr
+            }
+            mods.append(mod)
+            pointer[i] = mod
+        }
+        pointer[modifications.count] = nil
+    }
+
+    deinit {
+        allocations.forEach { $0.deallocate() }
+        bervals.forEach { $0.deallocate() }
+        bvArrays.forEach { $0.deallocate() }
+        names.forEach { free($0) }
+        mods.forEach { $0.deallocate() }
+        pointer.deallocate()
+    }
+}

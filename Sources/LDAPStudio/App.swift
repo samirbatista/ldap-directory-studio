@@ -1,0 +1,102 @@
+import AppKit
+import LDAPKit
+import SwiftUI
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Necessário quando executado via `swift run` (fora de um .app).
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+@main
+struct LDAPStudioApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @ViewState private var model = AppModel()
+
+    var body: some Scene {
+        WindowGroup("LDAP Studio", id: "main") {
+            ContentView()
+                .environment(model)
+                .frame(minWidth: 1000, minHeight: 600)
+        }
+        .defaultSize(width: 1360, height: 840)
+        .commands { AppCommands(model: model) }
+
+        Settings {
+            SettingsView()
+        }
+    }
+}
+
+struct AppCommands: Commands {
+    let model: AppModel
+    @FocusedValue(\.session) var session: BrowserSession?
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("Nova conexão…") { model.newConnection() }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+        }
+        CommandMenu("LDAP") {
+            Button("Atualizar entrada") {
+                guard let s = session else { return }
+                Task {
+                    await s.refreshEntry()
+                    if let dn = s.selectedDN { await s.refreshNode(dn) }
+                }
+            }
+            .keyboardShortcut("r")
+            .disabled(session == nil)
+
+            Button("Buscar…") { session?.prepareSearch(base: session?.selectedDN ?? session?.roots.dropFirst().first?.dn ?? "") }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(session == nil)
+
+            Divider()
+            Button("Importar LDIF…") { if let s = session { LDIFActions.importFile(into: s) } }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+                .disabled(session == nil)
+            Button("Exportar subárvore em LDIF…") {
+                if let s = session, let dn = s.selectedDN { LDIFActions.exportFile(from: s, base: dn, scope: .subtree) }
+            }
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(session?.selectedDN == nil)
+
+            Divider()
+            ForEach(DetailMode.allCases) { mode in
+                Button(mode.rawValue) { session?.detailMode = mode }
+                    .keyboardShortcut(KeyEquivalent(Character("\(DetailMode.allCases.firstIndex(of: mode)! + 1)")))
+                    .disabled(session == nil)
+            }
+        }
+    }
+}
+
+struct SessionKey: FocusedValueKey { typealias Value = BrowserSession }
+
+extension FocusedValues {
+    var session: BrowserSession? {
+        get { self[SessionKey.self] }
+        set { self[SessionKey.self] = newValue }
+    }
+}
+
+struct SettingsView: View {
+    @AppStorage("defaultPasswordHash") private var defaultHash = PasswordHash.ssha.rawValue
+    @AppStorage("showOperationalByDefault") private var showOperational = false
+
+    var body: some View {
+        Form {
+            Picker("Hash padrão para senhas", selection: $defaultHash) {
+                ForEach(PasswordHash.allCases) { Text($0.rawValue).tag($0.rawValue) }
+            }
+            Toggle("Mostrar atributos operacionais por padrão", isOn: $showOperational)
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}

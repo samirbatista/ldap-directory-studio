@@ -1,0 +1,422 @@
+import AppKit
+import Foundation
+import LDAPKit
+import Observation
+
+@Observable @MainActor
+final class TreeNode: Identifiable {
+    let dn: String
+    var label: String
+    var objectClasses: [String]
+    var children: [TreeNode]?
+    var hasChildren: Bool?
+    var isExpanded = false
+    var isLoading = false
+    var truncated = false
+    let isRootDSE: Bool
+
+    nonisolated var id: String { dn }
+
+    init(dn: String, label: String? = nil, objectClasses: [String] = [], hasChildren: Bool? = nil, isRootDSE: Bool = false) {
+        self.dn = dn
+        self.label = label ?? DN.rdn(dn)
+        self.objectClasses = objectClasses
+        self.hasChildren = hasChildren
+        self.isRootDSE = isRootDSE
+    }
+
+    var symbol: String { EntryIcon.symbol(for: objectClasses, isRootDSE: isRootDSE) }
+}
+
+enum EntryIcon {
+    static func symbol(for classes: [String], isRootDSE: Bool = false) -> String {
+        if isRootDSE { return "server.rack" }
+        let oc = Set(classes.map { $0.lowercased() })
+        if !oc.isDisjoint(with: ["person", "inetorgperson", "organizationalperson", "user", "posixaccount"]) { return "person" }
+        if !oc.isDisjoint(with: ["groupofnames", "groupofuniquenames", "posixgroup", "group", "groupofmembers"]) { return "person.3" }
+        if !oc.isDisjoint(with: ["organizationalunit"]) { return "folder" }
+        if !oc.isDisjoint(with: ["organization", "dcobject", "domain", "domaindns"]) { return "building.2" }
+        if !oc.isDisjoint(with: ["computer", "device", "iphost"]) { return "desktopcomputer" }
+        if !oc.isDisjoint(with: ["organizationalrole", "simplesecurityobject"]) { return "person.badge.key" }
+        if !oc.isDisjoint(with: ["container", "builtindomain"]) { return "shippingbox" }
+        if !oc.isDisjoint(with: ["subschema", "subentry"]) { return "list.bullet.rectangle" }
+        return "doc"
+    }
+}
+
+struct LogEntry: Identifiable, Hashable {
+    enum Kind: String { case modification = "Modificação", search = "Busca", error = "Erro", info = "Info" }
+    let id = UUID()
+    let date = Date()
+    let kind: Kind
+    let text: String
+}
+
+enum DetailMode: String, CaseIterable, Identifiable {
+    case entry = "Entrada", search = "Busca", schema = "Esquema", log = "Log"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .entry: return "doc.text"
+        case .search: return "magnifyingglass"
+        case .schema: return "list.bullet.rectangle"
+        case .log: return "clock.arrow.circlepath"
+        }
+    }
+}
+
+struct SearchParameters: Hashable {
+    var base: String = ""
+    var filter: String = "(objectClass=*)"
+    var scope: LDAPScope = .subtree
+    var attributes: String = "*"
+    var sizeLimit: Int = 1000
+}
+
+@Observable @MainActor
+final class BrowserSession: Identifiable {
+    enum State: Equatable { case disconnected, connecting, connected, failed(String) }
+
+    let config: LDAPConnectionConfig
+    private(set) var connection: LDAPConnection
+    nonisolated var id: UUID { config.id }
+
+    var state: State = .disconnected
+    var rootDSE: LDAPEntry?
+    var schema = LDAPSchema()
+    var roots: [TreeNode] = []
+    private var index: [String: TreeNode] = [:]
+
+    var selectedDN: String? {
+        didSet { if selectedDN != oldValue { Task { await loadSelectedEntry() } } }
+    }
+    var currentEntry: LDAPEntry?
+    var entryLoading = false
+    var showOperational = false
+    var detailMode: DetailMode = .entry
+
+    var searchParams = SearchParameters()
+    var searchResults: [LDAPEntry] = []
+    var searchTruncated = false
+    var searchRunning = false
+    var searchDuration: TimeInterval = 0
+    var searchHistory: [SearchParameters] = []
+
+    var log: [LogEntry] = []
+    var errorMessage: String?
+
+    init(config: LDAPConnectionConfig, password: String) {
+        self.config = config
+        self.connection = LDAPConnection(config: config, password: password)
+        self.searchParams.sizeLimit = config.sizeLimit
+    }
+
+    // MARK: - Conexão
+
+    func connect() async {
+        state = .connecting
+        do {
+            try await connection.connect()
+            state = .connected
+            addLog(.info, "Conectado a \(config.url) como \(config.authMethod == .anonymous ? "anônimo" : config.bindDN)")
+            await loadRoot()
+        } catch {
+            state = .failed(error.localizedDescription)
+            addLog(.error, "Falha ao conectar: \(error.localizedDescription)")
+        }
+    }
+
+    func disconnect() async {
+        await connection.disconnect()
+        state = .disconnected
+        roots = []
+        index = [:]
+        currentEntry = nil
+        selectedDN = nil
+        addLog(.info, "Desconectado")
+    }
+
+    private func loadRoot() async {
+        do {
+            let dse = try await connection.rootDSE()
+            rootDSE = dse
+            var bases = config.baseDN.isEmpty ? dse.strings("namingContexts") : [config.baseDN]
+            if bases.isEmpty { bases = dse.strings("defaultNamingContext") }
+
+            let dseNode = TreeNode(dn: "", label: "Root DSE", objectClasses: [], hasChildren: false, isRootDSE: true)
+            var nodes = [dseNode]
+            for b in bases {
+                let e = try? await connection.entry(b, attributes: ["objectClass", "hasSubordinates"])
+                let n = TreeNode(dn: b, label: b, objectClasses: e?.objectClasses ?? [],
+                                 hasChildren: Self.hasSubordinates(e))
+                nodes.append(n)
+            }
+            roots = nodes
+            nodes.forEach { index[$0.dn.lowercased()] = $0 }
+            if nodes.count > 1 {
+                nodes[1].isExpanded = true
+                await loadChildren(nodes[1])
+            }
+            await loadSchema()
+        } catch {
+            report(error)
+        }
+    }
+
+    private func loadSchema() async {
+        guard let sub = rootDSE?.first("subschemaSubentry") ?? rootDSE?.first("schemaNamingContext") else { return }
+        do {
+            if let e = try await connection.entry(sub, attributes: ["objectClasses", "attributeTypes", "ldapSyntaxes", "matchingRules"]) {
+                schema = LDAPSchema(entry: e)
+            }
+        } catch {
+            addLog(.error, "Não foi possível ler o schema: \(error.localizedDescription)")
+        }
+    }
+
+    private static func hasSubordinates(_ e: LDAPEntry?) -> Bool? {
+        guard let e else { return nil }
+        if let h = e.first("hasSubordinates") { return h.uppercased() == "TRUE" }
+        if let n = e.first("numSubordinates") ?? e.first("subordinateCount") { return (Int(n) ?? 1) > 0 }
+        return nil
+    }
+
+    // MARK: - Árvore
+
+    func loadChildren(_ node: TreeNode, force: Bool = false) async {
+        guard !node.isRootDSE, !node.isLoading, node.children == nil || force else { return }
+        node.isLoading = true
+        defer { node.isLoading = false }
+        do {
+            let r = try await connection.children(of: node.dn)
+            let kids = r.entries.map { e in
+                TreeNode(dn: e.dn, objectClasses: e.objectClasses, hasChildren: Self.hasSubordinates(e))
+            }.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+            // Preserva nós já expandidos ao atualizar.
+            let old = Dictionary((node.children ?? []).map { ($0.dn.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+            node.children = kids.map { k in
+                if let o = old[k.dn.lowercased()] {
+                    o.objectClasses = k.objectClasses
+                    o.hasChildren = k.hasChildren
+                    return o
+                }
+                index[k.dn.lowercased()] = k
+                return k
+            }
+            node.hasChildren = !kids.isEmpty
+            node.truncated = r.truncated
+            if r.truncated { addLog(.info, "Lista de filhos de \(node.dn) truncada em \(kids.count) entradas (limite).") }
+        } catch {
+            node.children = []
+            report(error)
+        }
+    }
+
+    func node(for dn: String) -> TreeNode? { index[dn.lowercased()] }
+
+    func refreshNode(_ dn: String) async {
+        if let n = node(for: dn) {
+            await loadChildren(n, force: true)
+        }
+    }
+
+    /// Expande a árvore até o DN e o seleciona.
+    func reveal(_ dn: String) async {
+        detailMode = .entry
+        guard let root = roots.first(where: { !$0.isRootDSE && (DN.isDescendant(dn, of: $0.dn) || $0.dn.lowercased() == dn.lowercased()) }) else {
+            selectedDN = dn
+            return
+        }
+        let comps = DN.components(dn)
+        let rootCount = DN.components(root.dn).count
+        var current = root
+        for depth in stride(from: comps.count - rootCount - 1, through: 0, by: -1) {
+            current.isExpanded = true
+            await loadChildren(current)
+            let target = comps[depth...].joined(separator: ",").lowercased()
+            guard let next = current.children?.first(where: { $0.dn.lowercased() == target }) else { break }
+            current = next
+        }
+        selectedDN = dn
+    }
+
+    // MARK: - Entrada
+
+    func loadSelectedEntry() async {
+        guard let dn = selectedDN else { currentEntry = nil; return }
+        entryLoading = true
+        defer { entryLoading = false }
+        do {
+            let e = try await connection.entry(dn, attributes: ["*", "+"])
+            if selectedDN == dn { currentEntry = e }
+        } catch {
+            currentEntry = nil
+            report(error)
+        }
+    }
+
+    func refreshEntry() async { await loadSelectedEntry() }
+
+    @discardableResult
+    func modify(_ dn: String, _ mods: [LDAPModification]) async -> Bool {
+        do {
+            try await connection.modify(dn: dn, modifications: mods)
+            addLog(.modification, LDIF.changeRecord(dn: dn, modifications: mods))
+            if dn == selectedDN { await loadSelectedEntry() }
+            if mods.contains(where: { $0.attribute.lowercased() == "objectclass" }) {
+                node(for: dn)?.objectClasses = currentEntry?.objectClasses ?? []
+            }
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func addEntry(dn: String, attributes: [LDAPAttribute]) async -> Bool {
+        do {
+            try await connection.add(dn: dn, attributes: attributes)
+            addLog(.modification, LDIF.addRecord(LDAPEntry(dn: dn, attributes: attributes)))
+            let parent = DN.parent(dn)
+            if let p = node(for: parent) {
+                p.isExpanded = true
+                await loadChildren(p, force: true)
+            }
+            selectedDN = dn
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    func countChildren(_ dn: String) async -> Int {
+        (try? await connection.search(base: dn, scope: .oneLevel, attributes: ["1.1"], sizeLimit: 1, paged: false).entries.count) ?? 0
+    }
+
+    func deleteEntry(_ dn: String, recursive: Bool) async {
+        do {
+            if recursive {
+                let n = try await connection.deleteRecursive(dn: dn)
+                addLog(.modification, "dn: \(dn)\nchangetype: delete\n# exclusão recursiva: \(n) entradas")
+            } else {
+                try await connection.delete(dn: dn)
+                addLog(.modification, "dn: \(dn)\nchangetype: delete")
+            }
+            if selectedDN?.lowercased() == dn.lowercased() { selectedDN = DN.parent(dn) }
+            index[dn.lowercased()] = nil
+            await refreshNode(DN.parent(dn))
+        } catch {
+            report(error)
+            await refreshNode(DN.parent(dn))
+        }
+    }
+
+    func rename(_ dn: String, newRDN: String, newParent: String?, deleteOldRDN: Bool) async {
+        let parent = DN.parent(dn)
+        let target = (newParent?.isEmpty == false ? newParent! : parent)
+        do {
+            try await connection.rename(dn: dn, newRDN: newRDN, newParent: target == parent ? nil : target,
+                                        deleteOldRDN: deleteOldRDN)
+            var text = "dn: \(dn)\nchangetype: modrdn\nnewrdn: \(newRDN)\ndeleteoldrdn: \(deleteOldRDN ? 1 : 0)"
+            if target != parent { text += "\nnewsuperior: \(target)" }
+            addLog(.modification, text)
+            index[dn.lowercased()] = nil
+            await refreshNode(parent)
+            if target != parent { await refreshNode(target) }
+            await reveal("\(newRDN),\(target)")
+        } catch {
+            report(error)
+        }
+    }
+
+    // MARK: - Busca
+
+    func runSearch() async {
+        let p = searchParams
+        searchRunning = true
+        defer { searchRunning = false }
+        let attrs = p.attributes.split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
+        let start = Date()
+        do {
+            let r = try await connection.search(base: p.base, scope: p.scope, filter: p.filter,
+                                                attributes: attrs.isEmpty ? ["*"] : attrs, sizeLimit: p.sizeLimit)
+            searchResults = r.entries
+            searchTruncated = r.truncated
+            searchDuration = Date().timeIntervalSince(start)
+            searchHistory.removeAll { $0 == p }
+            searchHistory.insert(p, at: 0)
+            if searchHistory.count > 20 { searchHistory.removeLast() }
+            addLog(.search, "base: \(p.base)\nescopo: \(p.scope.label)\nfiltro: \(p.filter)\natributos: \(p.attributes)\n# \(r.entries.count) resultado(s)\(r.truncated ? " (truncado)" : "") em \(String(format: "%.2f", searchDuration))s")
+        } catch {
+            searchResults = []
+            report(error)
+        }
+    }
+
+    func prepareSearch(base: String) {
+        searchParams.base = base
+        detailMode = .search
+    }
+
+    // MARK: - LDIF
+
+    func exportLDIF(base: String, scope: LDAPScope) async -> String? {
+        do {
+            let r = try await connection.search(base: base, scope: scope, attributes: ["*"], sizeLimit: 0)
+            // Pais antes dos filhos.
+            let sorted = r.entries.sorted { DN.components($0.dn).count < DN.components($1.dn).count }
+            return LDIF.export(sorted)
+        } catch {
+            report(error)
+            return nil
+        }
+    }
+
+    struct ImportSummary { var ok = 0; var failed: [(String, String)] = [] }
+
+    func importLDIF(_ text: String, continueOnError: Bool = true) async -> ImportSummary {
+        var summary = ImportSummary()
+        let records: [LDIF.Record]
+        do { records = try LDIF.parse(text) } catch {
+            report(error)
+            return summary
+        }
+        for rec in records {
+            do {
+                switch rec {
+                case .content(let e), .add(let e):
+                    try await connection.add(dn: e.dn, attributes: e.attributes)
+                case .delete(let dn):
+                    try await connection.delete(dn: dn)
+                case .modify(let dn, let mods):
+                    try await connection.modify(dn: dn, modifications: mods)
+                case .modrdn(let dn, let newRDN, let del, let sup):
+                    try await connection.rename(dn: dn, newRDN: newRDN, newParent: sup, deleteOldRDN: del)
+                }
+                summary.ok += 1
+            } catch {
+                summary.failed.append((rec.dn, error.localizedDescription))
+                if !continueOnError { break }
+            }
+        }
+        addLog(.modification, "# Importação LDIF: \(summary.ok) aplicada(s), \(summary.failed.count) falha(s)"
+               + summary.failed.map { "\n# \($0.0): \($0.1)" }.joined())
+        for r in roots where !r.isRootDSE && r.children != nil { await loadChildren(r, force: true) }
+        await loadSelectedEntry()
+        return summary
+    }
+
+    // MARK: - Util
+
+    func addLog(_ kind: LogEntry.Kind, _ text: String) {
+        log.append(LogEntry(kind: kind, text: text))
+        if log.count > 2000 { log.removeFirst(log.count - 2000) }
+    }
+
+    func report(_ error: Error) {
+        errorMessage = error.localizedDescription
+        addLog(.error, error.localizedDescription)
+    }
+}
