@@ -69,14 +69,18 @@ final class ConnectionStore {
         save()
     }
 
-    func duplicate(_ id: UUID) {
-        guard var c = connections.first(where: { $0.id == id }) else { return }
+    /// Duplica e devolve o id da cópia.
+    @discardableResult
+    func duplicate(_ id: UUID) -> UUID? {
+        guard var c = connections.first(where: { $0.id == id }) else { return nil }
         c.id = UUID()
         c.name += " (cópia)"
         upsert(c, password: nil)
+        let copy = c
         Task {
-            if let pw = await savedPasswordAsync(for: id) { upsert(c, password: pw) }
+            if let pw = await savedPasswordAsync(for: id) { upsert(copy, password: pw) }
         }
+        return c.id
     }
 
     func move(from: IndexSet, to: Int) {

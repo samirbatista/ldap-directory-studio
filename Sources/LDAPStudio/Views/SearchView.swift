@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 
 struct SearchView: View {
     @Bindable var session: BrowserSession
+    @ViewState private var askingName = false
+    @ViewState private var newName = ""
     @ViewState private var selection: LDAPEntry.ID? = nil
 
     private var columns: [String] {
@@ -72,15 +74,24 @@ struct SearchView: View {
                     Button("Unidades organizacionais") { session.searchParams.filter = "(objectClass=organizationalUnit)" }
                     Button("Por e-mail…") { session.searchParams.filter = "(mail=*@exemplo.com)" }
                     Button("Membros de um grupo…") { session.searchParams.filter = "(memberOf=cn=GRUPO,ou=Groups,dc=exemplo,dc=com)" }
+                    if !session.library.searches.isEmpty {
+                        Divider()
+                        Section("Buscas salvas") {
+                            ForEach(session.library.searches) { saved in
+                                Button(saved.name) { Task { await session.loadSavedSearch(saved, run: false) } }
+                            }
+                        }
+                    }
                     if !session.searchHistory.isEmpty {
                         Divider()
                         Section("Histórico") {
                             ForEach(session.searchHistory, id: \.self) { p in
-                                Button("\(p.filter)  —  \(p.base)") { session.searchParams = p }
+                                Button(p.summary) { session.searchParams = p; session.activeSavedSearchID = nil }
                             }
                         }
+                        Button("Limpar histórico") { session.updateLibrary { $0.clearHistory() } }
                     }
-                } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                } label: { Label("Filtros prontos, buscas salvas e histórico", systemImage: "line.3.horizontal.decrease.circle").labelStyle(.iconOnly) }
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .help("Filtros prontos e histórico")
@@ -120,6 +131,20 @@ struct SearchView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if let active = session.activeSavedSearch {
+                    let modified = active.spec != session.searchParams
+                    Label(active.name + (modified ? " (alterada)" : ""), systemImage: "magnifyingglass.circle")
+                        .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    if modified {
+                        Button("Salvar alterações") { session.saveCurrentSearch(name: active.name) }.fixedSize()
+                    }
+                }
+                Button {
+                    newName = session.activeSavedSearch?.name ?? ""
+                    askingName = true
+                } label: { Label("Salvar busca…", systemImage: "star").labelStyle(.iconOnly) }
+                    .help("Salvar esta busca com um nome")
+                    .fixedSize()
                 Menu {
                     Button("Exportar LDIF…") { export(ldif: true) }
                     Button("Exportar CSV…") { export(ldif: false) }
@@ -131,6 +156,14 @@ struct SearchView: View {
             }
         }
         .padding(12)
+        .alert("Salvar busca", isPresented: $askingName) {
+            TextField("Nome", text: $newName)
+            Button("Salvar") { session.saveCurrentSearch(name: newName) }
+                .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("A busca aparece em \"Buscas salvas\" na árvore. Um nome já existente é substituído.")
+        }
     }
 
     @ViewBuilder

@@ -85,7 +85,7 @@ struct ConnectionsSidebar: View {
         }
         Divider()
         Button("Editar…") { model.editing = c }
-        Button("Duplicar") { model.store.duplicate(c.id) }
+        Button("Duplicar") { model.duplicate(c.id) }
         Divider()
         Button("Remover…", role: .destructive) { confirmDelete = c }
     }

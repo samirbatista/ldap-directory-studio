@@ -8,21 +8,64 @@ struct DITTreeView: View {
     @ViewState private var renameDN: String? = nil
     @ViewState private var deleteRequest: DeleteRequest? = nil
     @ViewState private var gotoDN = ""
+    @ViewState private var renaming: LibraryRename? = nil
+    @ViewState private var renameText = ""
 
     var body: some View {
         VStack(spacing: 0) {
             if session.state == .connected {
-                List(selection: $session.selectedDN) {
-                    ForEach(session.roots) { node in
-                        TreeNodeRow(node: node, session: session)
+                List(selection: selection) {
+                    if !session.library.bookmarks.isEmpty {
+                        Section("Favoritos") {
+                            ForEach(session.library.bookmarks) { b in
+                                Label {
+                                    Text(b.name).lineLimit(1)
+                                } icon: {
+                                    Image(systemName: "star.fill").foregroundStyle(.yellow)
+                                }
+                                .help(b.dn)
+                                .tag(LibraryTag.bookmark(b.id).rawValue)
+                            }
+                        }
+                    }
+                    if !session.library.searches.isEmpty {
+                        Section("Buscas salvas") {
+                            ForEach(session.library.searches) { s in
+                                Label {
+                                    Text(s.name).lineLimit(1)
+                                } icon: {
+                                    Image(systemName: "magnifyingglass.circle").foregroundStyle(.tint)
+                                }
+                                .help(s.spec.summary)
+                                .tag(LibraryTag.search(s.id).rawValue)
+                            }
+                        }
+                    }
+                    Section("Diretório") {
+                        ForEach(session.roots) { node in
+                            TreeNodeRow(node: node, session: session)
+                        }
                     }
                 }
                 .listStyle(.sidebar)
-                .contextMenu(forSelectionType: String.self) { dns in
-                    if let dn = dns.first { contextMenu(dn) }
-                } primaryAction: { dns in
-                    if let dn = dns.first, let n = session.node(for: dn), n.hasChildren != false {
-                        n.isExpanded.toggle()
+                .contextMenu(forSelectionType: String.self) { ids in
+                    if let id = ids.first {
+                        switch LibraryTag(id) {
+                        case .bookmark(let bid): bookmarkMenu(bid)
+                        case .search(let sid): searchMenu(sid)
+                        case nil: contextMenu(id)
+                        }
+                    }
+                } primaryAction: { ids in
+                    guard let id = ids.first else { return }
+                    switch LibraryTag(id) {
+                    case .search(let sid):
+                        if let s = session.library.searches.first(where: { $0.id == sid }) {
+                            Task { await session.loadSavedSearch(s, run: true) }
+                        }
+                    case .bookmark: break
+                    case nil:
+                        if let n = session.node(for: id), n.hasChildren != false { n.isExpanded.toggle() }
                     }
                 }
             } else {
@@ -70,6 +113,17 @@ struct DITTreeView: View {
         .sheet(item: Binding(get: { renameDN.map(IdentifiedString.init) }, set: { renameDN = $0?.value })) { p in
             RenameSheet(session: session, dn: p.value)
         }
+        .alert(renaming?.title ?? "", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Nome", text: $renameText)
+            Button("Renomear") {
+                switch renaming {
+                case .bookmark(let id): session.updateLibrary { $0.renameBookmark(id, to: renameText) }
+                case .search(let id): session.updateLibrary { $0.renameSearch(id, to: renameText) }
+                case nil: break
+                }
+            }
+            Button("Cancelar", role: .cancel) {}
+        }
         .confirmationDialog(deleteRequest?.title ?? "", isPresented: Binding(get: { deleteRequest != nil },
                                                                            set: { if !$0 { deleteRequest = nil } }),
                             titleVisibility: .visible) {
@@ -100,6 +154,7 @@ struct DITTreeView: View {
             }
         }
         Divider()
+        Button(session.isBookmarked(dn) ? "Remover dos favoritos" : "Adicionar aos favoritos") { session.toggleBookmark(dn) }
         Button("Buscar a partir daqui…") { session.prepareSearch(base: dn) }
         Button("Copiar DN") {
             NSPasteboard.general.clearContents()
@@ -129,6 +184,77 @@ struct DITTreeView: View {
             }
         }
         .disabled(isDSE)
+    }
+}
+
+/// Linhas de favoritos/buscas na mesma lista da árvore (seleção por String).
+enum LibraryTag {
+    case bookmark(UUID), search(UUID)
+
+    init?(_ raw: String) {
+        if raw.hasPrefix("\u{1}bookmark:"), let id = UUID(uuidString: String(raw.dropFirst(10))) { self = .bookmark(id); return }
+        if raw.hasPrefix("\u{1}search:"), let id = UUID(uuidString: String(raw.dropFirst(8))) { self = .search(id); return }
+        return nil
+    }
+
+    var rawValue: String {
+        switch self {
+        case .bookmark(let id): return "\u{1}bookmark:" + id.uuidString
+        case .search(let id): return "\u{1}search:" + id.uuidString
+        }
+    }
+}
+
+enum LibraryRename {
+    case bookmark(UUID), search(UUID)
+    var title: String {
+        switch self {
+        case .bookmark: return "Renomear favorito"
+        case .search: return "Renomear busca salva"
+        }
+    }
+}
+
+extension DITTreeView {
+    /// Seleção da lista: DNs vão para o editor; favoritos e buscas são ações.
+    var selection: Binding<String?> {
+        Binding(get: { session.selectedDN }, set: { value in
+            guard let value else { session.selectedDN = nil; return }
+            switch LibraryTag(value) {
+            case .bookmark(let id):
+                if let b = session.library.bookmarks.first(where: { $0.id == id }) { Task { await session.openBookmark(b) } }
+            case .search(let id):
+                if let s = session.library.searches.first(where: { $0.id == id }) { Task { await session.loadSavedSearch(s, run: false) } }
+            case nil:
+                session.selectedDN = value
+            }
+        })
+    }
+
+    @ViewBuilder
+    func bookmarkMenu(_ id: UUID) -> some View {
+        if let b = session.library.bookmarks.first(where: { $0.id == id }) {
+            Button("Abrir") { Task { await session.openBookmark(b) } }
+            Button("Buscar a partir daqui…") { session.prepareSearch(base: b.dn) }
+            Button("Copiar DN") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(b.dn, forType: .string)
+            }
+            Divider()
+            Button("Renomear…") { renameText = b.name; renaming = .bookmark(id) }
+            Button("Remover dos favoritos", role: .destructive) { session.updateLibrary { $0.removeBookmark(id) } }
+        }
+    }
+
+    @ViewBuilder
+    func searchMenu(_ id: UUID) -> some View {
+        if let s = session.library.searches.first(where: { $0.id == id }) {
+            Button("Executar") { Task { await session.loadSavedSearch(s, run: true) } }
+            Button("Abrir no formulário") { Task { await session.loadSavedSearch(s, run: false) } }
+            Divider()
+            Button("Renomear…") { renameText = s.name; renaming = .search(id) }
+            Button("Remover busca salva", role: .destructive) { session.updateLibrary { $0.removeSearch(id) } }
+        }
     }
 }
 

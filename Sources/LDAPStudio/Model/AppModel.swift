@@ -5,6 +5,9 @@ import Observation
 @Observable @MainActor
 final class AppModel {
     let store = ConnectionStore()
+    /// Favoritos, buscas salvas e histórico de todas as conexões.
+    let library = LibraryFile(url: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("LDAPStudio/library.json"))
     var sessions: [UUID: BrowserSession] = [:]
     var selectedConnectionID: UUID?
 
@@ -48,7 +51,7 @@ final class AppModel {
 
     private func startSession(_ config: LDAPConnectionConfig, password: String) {
         if let s = sessions[config.id], s.state == .connected || s.state == .connecting { return }
-        let session = BrowserSession(config: config, password: password)
+        let session = BrowserSession(config: config, password: password, libraryFile: library)
         sessions[config.id] = session
         selectedConnectionID = config.id
         Task { await session.connect() }
@@ -65,10 +68,17 @@ final class AppModel {
     func delete(_ id: UUID) {
         disconnect(id)
         store.remove(id)
+        try? library.remove(id)
         if selectedConnectionID == id { selectedConnectionID = nil }
     }
 
     func isConnected(_ id: UUID) -> Bool { sessions[id]?.state == .connected }
+
+    /// Duplica a conexão levando favoritos e buscas salvas.
+    func duplicate(_ id: UUID) {
+        guard let newID = store.duplicate(id) else { return }
+        try? library.copy(from: id, to: newID)
+    }
 
     /// Há ticket válido para o principal configurado (ou qualquer ticket, se não houver principal)?
     func hasKerberosTicket(for config: LDAPConnectionConfig) -> Bool {

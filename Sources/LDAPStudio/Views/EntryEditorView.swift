@@ -194,6 +194,11 @@ struct EntryEditorView: View {
     @ToolbarContentBuilder
     private func toolbar(_ entry: LDAPEntry) -> some ToolbarContent {
         ToolbarItemGroup {
+            Button { session.toggleBookmark(entry.dn) } label: {
+                Label(session.isBookmarked(entry.dn) ? "Remover dos favoritos" : "Adicionar aos favoritos",
+                      systemImage: session.isBookmarked(entry.dn) ? "star.fill" : "star")
+            }
+            .help(session.isBookmarked(entry.dn) ? "Remover dos favoritos (⌘D)" : "Adicionar aos favoritos (⌘D)")
             Button { addingAttribute = true } label: { Label("Novo atributo", systemImage: "plus") }
                 .help("Adicionar atributo")
                 .disabled(entry.dn.isEmpty)

@@ -52,6 +52,12 @@ struct AppCommands: Commands {
             .keyboardShortcut("r")
             .disabled(session == nil)
 
+            Button("Adicionar/remover dos favoritos") {
+                if let s = session, let dn = s.selectedDN { s.toggleBookmark(dn) }
+            }
+            .keyboardShortcut("d")
+            .disabled(session?.selectedDN == nil)
+
             Button("Buscar…") { session?.prepareSearch(base: session?.selectedDN ?? session?.roots.dropFirst().first?.dn ?? "") }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(session == nil)

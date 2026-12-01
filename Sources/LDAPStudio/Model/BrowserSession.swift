@@ -72,13 +72,7 @@ enum DetailMode: String, CaseIterable, Identifiable {
     }
 }
 
-struct SearchParameters: Hashable {
-    var base: String = ""
-    var filter: String = "(objectClass=*)"
-    var scope: LDAPScope = .subtree
-    var attributes: String = "*"
-    var sizeLimit: Int = 1000
-}
+typealias SearchParameters = SearchSpec
 
 @Observable @MainActor
 final class BrowserSession: Identifiable {
@@ -109,17 +103,25 @@ final class BrowserSession: Identifiable {
     var searchTruncated = false
     var searchRunning = false
     var searchDuration: TimeInterval = 0
-    var searchHistory: [SearchParameters] = []
+    /// Favoritos, buscas salvas e histórico desta conexão (persistidos em library.json).
+    private(set) var library: ConnectionLibrary
+    private let libraryFile: LibraryFile?
+    /// Busca salva carregada no formulário (para "Salvar" sobrescrever).
+    var activeSavedSearchID: UUID?
+
+    var searchHistory: [SearchParameters] { library.history }
 
     var log: [LogEntry] = []
     var errorMessage: String?
 
     private let password: String
 
-    init(config: LDAPConnectionConfig, password: String) {
+    init(config: LDAPConnectionConfig, password: String, libraryFile: LibraryFile? = nil) {
         self.config = config
         self.password = password
         self.connection = LDAPConnection(config: config, password: password)
+        self.libraryFile = libraryFile
+        self.library = libraryFile?.library(for: config.id) ?? ConnectionLibrary()
         self.searchParams.sizeLimit = config.sizeLimit
     }
 
@@ -378,6 +380,8 @@ final class BrowserSession: Identifiable {
             var text = "dn: \(dn)\nchangetype: modrdn\nnewrdn: \(newRDN)\ndeleteoldrdn: \(deleteOldRDN ? 1 : 0)"
             if target != parent { text += "\nnewsuperior: \(target)" }
             addLog(.modification, text)
+            let newDN = "\(newRDN),\(target)"
+            updateLibrary { $0.entryMoved(from: dn, to: newDN) }
             index[dn.lowercased()] = nil
             await refreshNode(parent)
             if target != parent { await refreshNode(target) }
@@ -401,9 +405,10 @@ final class BrowserSession: Identifiable {
             searchResults = r.entries
             searchTruncated = r.truncated
             searchDuration = Date().timeIntervalSince(start)
-            searchHistory.removeAll { $0 == p }
-            searchHistory.insert(p, at: 0)
-            if searchHistory.count > 20 { searchHistory.removeLast() }
+            updateLibrary { lib in
+                lib.recordHistory(p)
+                if let id = self.activeSavedSearchID, lib.searches.first(where: { $0.id == id })?.spec == p { lib.markRun(id) }
+            }
             addLog(.search, "base: \(p.base)\nescopo: \(p.scope.label)\nfiltro: \(p.filter)\natributos: \(p.attributes)\n# \(r.entries.count) resultado(s)\(r.truncated ? " (truncado)" : "") em \(String(format: "%.2f", searchDuration))s")
         } catch {
             searchResults = []
@@ -413,7 +418,64 @@ final class BrowserSession: Identifiable {
 
     func prepareSearch(base: String) {
         searchParams.base = base
+        activeSavedSearchID = nil
         detailMode = .search
+    }
+
+    // MARK: - Favoritos e buscas salvas
+
+    /// Aplica a alteração na biblioteca e grava o arquivo.
+    func updateLibrary(_ change: @escaping (inout ConnectionLibrary) -> Void) {
+        change(&library)
+        guard let file = libraryFile else { return }
+        let id = config.id
+        let snapshot = library
+        do {
+            try file.update(id) { $0 = snapshot }
+        } catch {
+            addLog(.error, "Não foi possível gravar favoritos/buscas: \(error.localizedDescription)")
+        }
+    }
+
+    func isBookmarked(_ dn: String) -> Bool { library.isBookmarked(dn) }
+
+    func toggleBookmark(_ dn: String) {
+        if let b = library.bookmark(for: dn) {
+            updateLibrary { $0.removeBookmark(b.id) }
+        } else {
+            updateLibrary { $0.addBookmark(dn: dn) }
+        }
+    }
+
+    func openBookmark(_ b: Bookmark) async {
+        if (try? await connection.entry(b.dn, attributes: ["1.1"])) == nil {
+            errorMessage = "O favorito \"\(b.name)\" aponta para \(b.dn), que não existe mais (ou não está visível para este usuário)."
+            return
+        }
+        await reveal(b.dn)
+    }
+
+    /// Salva o formulário atual como busca com nome (mesmo nome substitui).
+    @discardableResult
+    func saveCurrentSearch(name: String) -> SavedSearch? {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { return nil }
+        var saved: SavedSearch?
+        let spec = searchParams
+        updateLibrary { saved = $0.saveSearch(name: n, spec: spec) }
+        activeSavedSearchID = saved?.id
+        return saved
+    }
+
+    func loadSavedSearch(_ s: SavedSearch, run: Bool) async {
+        searchParams = s.spec
+        activeSavedSearchID = s.id
+        detailMode = .search
+        if run { await runSearch() }
+    }
+
+    var activeSavedSearch: SavedSearch? {
+        activeSavedSearchID.flatMap { id in library.searches.first { $0.id == id } }
     }
 
     // MARK: - LDIF

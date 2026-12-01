@@ -16,7 +16,8 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **Árvore (DIT)** | Carregamento sob demanda (`hasSubordinates`/`numSubordinates`), ícones por objectClass, Root DSE, "Ir para DN…", paginação RFC 2696 para diretórios grandes (AD, OpenLDAP com `sizelimit`) |
 | **Editor de entrada** | Tabela atributo/valor com objectClass → RDN → MUST → MAY → operacionais; editar, adicionar e excluir valores; novo atributo com sugestões do schema; valores binários (hex dump, importar/exportar arquivo, prévia de `jpegPhoto`); editor de `userPassword` com hash SSHA/SHA/SSHA-256/SSHA-512; ver como LDIF |
 | **Operações** | Nova entrada (modelos + escolha de object classes + formulário gerado a partir dos atributos obrigatórios), renomear/mover (modrdn), excluir (inclusive subárvore recursiva) |
-| **Busca** | Base, filtro, escopo, atributos, limite; filtros prontos; histórico; resultados em tabela com detalhes; "Mostrar na árvore"; exportar LDIF/CSV |
+| **Busca** | Base, filtro, escopo, atributos, limite; filtros prontos; histórico (guardado entre sessões); **buscas salvas** com nome; resultados em tabela com detalhes; "Mostrar na árvore"; exportar LDIF/CSV |
+| **Favoritos** | Marque entradas com a estrela (⌘D) ou pelo menu da árvore; ficam no topo da árvore, por conexão, e acompanham renomeações/movimentações feitas no app |
 | **Esquema** | Navegador de object classes, tipos de atributo, sintaxes e regras de comparação, com links entre definições, herança de MUST, subclasses e "usado por" |
 | **Editor de ACI** | OpenLDAP: regras `olcAccess` de cada banco do cn=config (alvo, cláusulas `by`, nível/privilégios, controle), reordenação e **simulador de acesso**; 389-DS/Red Hat DS/Oracle DSEE: ACIs do atributo `aci` (alvos, allow/deny, direitos, bind rules) com **direitos efetivos** calculados pelo servidor |
 | **Editor de esquema** | Criar, editar e duplicar tipos de atributo e object classes com validação (OID, nomes, SUP, sintaxe, regras, MUST/MAY, coerência estrutural/auxiliar), prévia RFC 4512 e OID 2.25 gerado; grava no `cn=config` do OpenLDAP (entrada nova ou existente) ou no subschema (RFC 4512); exporta LDIF e `.schema` |
@@ -123,6 +124,23 @@ A aba **Acesso** se adapta ao servidor:
 Regras/ACIs que o editor não reconhece bloqueiam a gravação daquela entrada (para não serem
 perdidas) e continuam editáveis pelo LDIF. O formato `ACIItem` do ApacheDS não é suportado.
 
+## Favoritos e buscas salvas
+
+- **Favoritos:** a estrela na barra do editor (ou ⌘D, ou "Adicionar aos favoritos" no menu da
+  árvore) guarda a entrada. Os favoritos aparecem no topo da árvore; um clique abre a entrada e
+  expande a árvore até ela. Pelo menu de contexto dá para renomear, copiar o DN, buscar a partir
+  dali ou remover. Se a entrada deixar de existir, o app avisa em vez de abrir uma tela vazia.
+- **Buscas salvas:** na aba Busca, o botão de estrela salva o formulário com um nome (um nome já
+  existente é substituído). Elas aparecem na árvore — clique carrega o formulário, duplo clique
+  executa — e no menu de filtros. Ao alterar uma busca carregada, "Salvar alterações" atualiza.
+- **Histórico:** as últimas 20 buscas executadas, por conexão, ficam no menu de filtros e
+  sobrevivem ao fechar o app ("Limpar histórico" apaga).
+- Tudo fica em `~/Library/Application Support/LDAPStudio/library.json`, separado por conexão.
+  Duplicar uma conexão copia seus favoritos e buscas; removê-la apaga. Renomear ou mover uma
+  entrada pelo app atualiza os favoritos e as bases de busca da subárvore.
+
+![Favoritos e buscas salvas](docs/screenshot-favoritos.jpg)
+
 ## Arquitetura
 
 ```
@@ -134,6 +152,7 @@ Sources/
     Models            config, entrada, atributo (valores como Data), modificação, erros
     DN, LDIF, Schema  parsing de DN (RFC 4514), LDIF (RFC 2849) e schema (RFC 4512)
     SchemaEditing     rascunhos, escrita RFC 4512, validação, OID 2.25, planos para cn=config/subschema
+    Library           favoritos, buscas salvas e histórico por conexão (library.json)
     PasswordHash      {SHA}/{SSHA}/{SHA256}/... via CryptoKit
   LDAPStudio/         app SwiftUI (NavigationSplitView de 3 colunas)
     Model/            AppModel, ConnectionStore (JSON + Keychain), BrowserSession (estado por conexão)
@@ -213,5 +232,5 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
 
 ## Ainda não implementado (em relação ao Directory Studio)
 
-configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), favoritos/buscas salvas entre sessões, comparação de entradas, drag & drop para mover entradas,
+configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), comparação de entradas, drag & drop para mover entradas,
 editor LDIF com syntax highlighting e execução parcial.
