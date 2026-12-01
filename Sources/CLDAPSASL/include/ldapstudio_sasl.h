@@ -34,12 +34,17 @@ typedef struct {
     int32_t status;           // OSStatus do último SSLSetCertificate (0 = ok)
     int32_t applied;          // 1 quando aplicado com sucesso em alguma sessão
     int32_t layout_mismatch;  // 1 se a sessão TLS da libldap não tinha o formato esperado
+    CFTypeRef session;        // SSLContextRef da última sessão TLS (retido), para validar o servidor
 } ldapstudio_tls_client;
 
-/// Cria o estado retendo `certificates` (array: identidade + certificados da cadeia).
+/// Cria o estado retendo `certificates` (identidade + cadeia), ou NULL só para capturar a sessão.
 ldapstudio_tls_client *ldapstudio_tls_client_create(CFArrayRef certificates);
 void ldapstudio_tls_client_free(ldapstudio_tls_client *client);
 
 /// Registra no handle `ld` o callback de conexão TLS que apresenta o certificado de cliente.
 /// Deve ser chamado antes de ldap_start_tls_s / da conexão LDAPS.
 int ldapstudio_tls_set_client(LDAP *ld, ldapstudio_tls_client *client);
+
+/// Cadeia apresentada pelo servidor na última sessão TLS (SSLCopyPeerTrust). Retorna OSStatus;
+/// `trust` deve ser liberado com CFRelease. Disponível após o handshake.
+int32_t ldapstudio_tls_copy_peer_trust(ldapstudio_tls_client *client, CFTypeRef *trust);

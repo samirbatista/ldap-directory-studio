@@ -36,7 +36,7 @@ struct ConnectionEditor: View {
                         if config.port == old.defaultPort { config.port = new.defaultPort }
                     }
                     if config.encryption != .none {
-                        Toggle("Não validar certificado do servidor (inseguro)", isOn: $config.trustAllCertificates)
+                        ServerTrustSection(config: $config)
                     }
                     if config.encryption != .none || config.clientCertSource != .none {
                         ClientCertificateSection(config: $config, p12Password: $p12Password)

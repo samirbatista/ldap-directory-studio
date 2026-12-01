@@ -56,13 +56,16 @@ typedef void (*ldapstudio_tls_connect_cb)(LDAP *ld, void *ssl, void *ctx, void *
 static void ldapstudio_tls_connect(LDAP *ld, void *ssl, void *ctx, void *arg) {
     (void)ld; (void)ctx;
     ldapstudio_tls_client *client = (ldapstudio_tls_client *)arg;
-    if (client == NULL || ssl == NULL || client->certificates == NULL) return;
+    if (client == NULL || ssl == NULL) return;
     SSLContextRef sref = *(SSLContextRef *)ssl;
     if (sref == NULL || CFGetTypeID(sref) != SSLContextGetTypeID()) {
         client->layout_mismatch = 1;
         client->status = errSecParam;
         return;
     }
+    if (client->session) CFRelease(client->session);
+    client->session = CFRetain(sref);
+    if (client->certificates == NULL) return;
     OSStatus st = SSLSetCertificate(sref, client->certificates);
     client->status = (int32_t)st;
     if (st == noErr) client->applied = 1;
@@ -77,7 +80,17 @@ ldapstudio_tls_client *ldapstudio_tls_client_create(CFArrayRef certificates) {
 void ldapstudio_tls_client_free(ldapstudio_tls_client *client) {
     if (!client) return;
     if (client->certificates) CFRelease(client->certificates);
+    if (client->session) CFRelease(client->session);
     free(client);
+}
+
+int32_t ldapstudio_tls_copy_peer_trust(ldapstudio_tls_client *client, CFTypeRef *trust) {
+    if (!client || !client->session || !trust) return errSecParam;
+    SecTrustRef t = NULL;
+    OSStatus st = SSLCopyPeerTrust((SSLContextRef)client->session, &t);
+    if (st == noErr && t == NULL) return errSecItemNotFound;
+    *trust = t;
+    return st;
 }
 
 int ldapstudio_tls_set_client(LDAP *ld, ldapstudio_tls_client *client) {

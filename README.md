@@ -10,7 +10,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 
 | Área | O que faz |
 |---|---|
-| **Conexões** | Várias conexões salvas; LDAP, LDAPS e StartTLS; opção de não validar certificado; bind anônimo, simples ou **SASL**; senha no **Keychain**; botão "Testar conexão" (mostra a identidade autenticada via "Who am I?"); descoberta de base DN pelo Root DSE |
+| **Conexões** | Várias conexões salvas; LDAP, LDAPS e StartTLS; validação do servidor pela confiança do macOS, por **CA específica da conexão** (PEM/DER ou obtida do servidor) ou desligada; bind anônimo, simples ou **SASL**; senha no **Keychain**; botão "Testar conexão" (mostra a identidade autenticada via "Who am I?"); descoberta de base DN pelo Root DSE |
 | **Certificado de cliente** | TLS mútuo com identidade do Keychain (inclui cartões inteligentes) ou arquivo PKCS#12 (.p12, lido só em memória no macOS 15+); serve para **SASL EXTERNAL** e também junto com bind simples/SASL |
 | **SASL / Kerberos** | GSSAPI e GSS-SPNEGO (Kerberos), DIGEST-MD5, CRAM-MD5, PLAIN, NTLM ou qualquer mecanismo do Cyrus SASL; realm, authzid (proxy), propriedades de segurança e opção de não canonicalizar o host; lista os tickets Kerberos atuais e obtém um ticket com principal + senha (como `kinit`), pedindo-o automaticamente ao conectar sem ticket válido |
 | **Árvore (DIT)** | Carregamento sob demanda (`hasSubordinates`/`numSubordinates`), ícones por objectClass, Root DSE, "Ir para DN…", paginação RFC 2696 para diretórios grandes (AD, OpenLDAP com `sizelimit`) |
@@ -64,9 +64,26 @@ uma versão futura do macOS mudar isso, a conexão falha com uma mensagem clara 
 O bind EXTERNAL é feito direto (`ldap_sasl_bind_s`, RFC 4422), sem o Cyrus SASL — que recusaria o
 mecanismo porque a libldap da Apple não repassa a identidade do certificado para o SASL.
 
-A validação do certificado do **servidor** usa as configurações de confiança do macOS: para uma
-CA interna, marque-a como confiável no Acesso às Chaves (ou, só em testes, ative "Não validar
-certificado do servidor").
+## Validação do certificado do servidor
+
+Na seção **Rede** do editor de conexão, **Validação do servidor** oferece:
+
+- **Confiança do macOS** (padrão): a CA precisa ser confiável no Acesso às Chaves e o certificado
+  precisa conter o nome do host.
+- **CA específica desta conexão**: para CAs internas sem mexer na confiança do sistema. Importe
+  arquivos PEM/DER (`.pem`, `.crt`, `.cer`) ou use **Obter do servidor…**, que mostra a cadeia
+  apresentada com validade e impressão digital SHA-256 para você conferir e escolher em qual
+  certificado confiar (normalmente a CA raiz). Opcionalmente, **confie apenas nessas CAs**,
+  ignorando as do macOS. O nome do host continua sendo verificado.
+- **Não validar** (inseguro), só para testes.
+
+Como a `libldap` do macOS não aceita arquivo de CA (SecureTransport), o app valida a cadeia ele
+mesmo com `SecTrust`: a libldap aceita o handshake, o callback TLS captura a sessão e, **antes do
+bind**, o app avalia a cadeia contra as CAs configuradas. Se não for confiável, a conexão é
+encerrada sem enviar a senha (os testes conferem isso no log do servidor de teste). Em LDAPS, uma
+leitura anônima do Root DSE estabelece o TLS antes da autenticação.
+
+![CA específica da conexão](docs/screenshot-ca.jpg)
 
 ![Certificado de cliente](docs/screenshot-certificado.jpg)
 

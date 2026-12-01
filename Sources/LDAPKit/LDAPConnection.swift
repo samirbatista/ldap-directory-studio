@@ -1,5 +1,6 @@
 import CLDAPSASL
 import Foundation
+import Security
 import ldap
 
 /// Wrapper sobre a libldap (OpenLDAP) do macOS.
@@ -88,20 +89,32 @@ public final class LDAPConnection: @unchecked Sendable {
                     ldap_set_option(ld, LDAP_OPT_NETWORK_TIMEOUT, &tv)
                     ldap_set_option(ld, LDAP_OPT_TIMEOUT, &tv)
 
+                    // CA própria: a libldap aceita a cadeia (NEVER) e o app valida antes do bind.
+                    var anchors: [SecCertificate]? = nil
+                    if config.encryption != .none && config.serverTrustMode == .customCA {
+                        guard !config.serverCAPEM.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            ldap_unbind_ext_s(ld, nil, nil)
+                            throw LDAPError(code: -1, message: "Nenhuma CA definida para validar o servidor desta conexão")
+                        }
+                        do { anchors = try ServerTrust.certificates(fromPEM: config.serverCAPEM) } catch {
+                            ldap_unbind_ext_s(ld, nil, nil)
+                            throw error
+                        }
+                    }
                     if config.encryption != .none {
-                        var req = config.trustAllCertificates ? LDAP_OPT_X_TLS_NEVER : LDAP_OPT_X_TLS_DEMAND
+                        var req = (config.serverTrustMode == .none || anchors != nil) ? LDAP_OPT_X_TLS_NEVER : LDAP_OPT_X_TLS_DEMAND
                         ldap_set_option(ld, LDAP_OPT_X_TLS_REQUIRE_CERT, &req)
                         var newCtx: Int32 = 0
                         ldap_set_option(ld, LDAP_OPT_X_TLS_NEWCTX, &newCtx)
-                        if let identity = self.clientIdentity {
-                            let client = ldapstudio_tls_client_create(identity.certificates as CFArray)
-                            self.tlsClient = client
-                            if let client {
-                                let rc = ldapstudio_tls_set_client(ld, client)
-                                if rc != LDAP_OPT_SUCCESS {
-                                    ldap_unbind_ext_s(ld, nil, nil)
-                                    throw LDAPError(code: rc, message: "Não foi possível registrar o certificado de cliente")
-                                }
+                        // O callback captura a sessão TLS (validação do servidor) e apresenta o
+                        // certificado de cliente, se houver.
+                        let client = ldapstudio_tls_client_create(self.clientIdentity.map { $0.certificates as CFArray })
+                        self.tlsClient = client
+                        if let client {
+                            let rc = ldapstudio_tls_set_client(ld, client)
+                            if rc != LDAP_OPT_SUCCESS {
+                                ldap_unbind_ext_s(ld, nil, nil)
+                                throw LDAPError(code: rc, message: "Não foi possível registrar o callback TLS")
                             }
                         }
                     }
@@ -109,6 +122,13 @@ public final class LDAPConnection: @unchecked Sendable {
                     do {
                         if config.encryption == .startTLS {
                             try Self.check(ld, ldap_start_tls_s(ld, nil, nil))
+                        } else if config.encryption == .ldaps && anchors != nil {
+                            // Em LDAPS a conexão (e o handshake) só acontece na primeira operação:
+                            // uma leitura anônima do Root DSE estabelece o TLS antes do bind.
+                            Self.establish(ld)
+                        }
+                        if let anchors {
+                            try self.verifyServer(host: config.host, anchors: anchors, anchorsOnly: config.serverCAOnly)
                         }
                         try self.checkClientCertificate()
                         try Self.bind(ld, config: config, password: password)
@@ -132,6 +152,81 @@ public final class LDAPConnection: @unchecked Sendable {
         }
     }
 
+    /// SecTrust da última sessão TLS (o C devolve o objeto já retido).
+    static func peerTrust(_ client: UnsafeMutablePointer<ldapstudio_tls_client>) -> (OSStatus, SecTrust?) {
+        var out: Unmanaged<CFTypeRef>?
+        let st = OSStatus(ldapstudio_tls_copy_peer_trust(client, &out))
+        guard st == errSecSuccess, let obj = out?.takeRetainedValue(), CFGetTypeID(obj) == SecTrustGetTypeID() else {
+            return (st == errSecSuccess ? errSecItemNotFound : st, nil)
+        }
+        return (st, (obj as! SecTrust))
+    }
+
+    /// Força a conexão/handshake com uma leitura anônima do Root DSE (resultado ignorado).
+    private static func establish(_ ld: OpaquePointer) {
+        var res: OpaquePointer? = nil
+        let attrs = CStringArray(["1.1"])
+        var tv = timeval(tv_sec: 15, tv_usec: 0)
+        _ = ldap_search_ext_s(ld, "", LDAP_SCOPE_BASE, "(objectClass=*)", attrs.pointer, 0, nil, nil, &tv, 1, &res)
+        if res != nil { ldap_msgfree(res) }
+    }
+
+    /// Valida a cadeia apresentada pelo servidor (sessão capturada pelo callback TLS).
+    private func verifyServer(host: String, anchors: [SecCertificate], anchorsOnly: Bool) throws {
+        guard let client = tlsClient else { throw LDAPError(code: -1, message: "Sessão TLS indisponível para validação") }
+        if client.pointee.layout_mismatch != 0 {
+            throw LDAPError(code: -1, message: "Validação por CA própria não suportada por esta versão da libldap do macOS",
+                            diagnostic: "a sessão TLS interna não tem o formato esperado")
+        }
+        let (st, trust) = Self.peerTrust(client)
+        guard let trust else {
+            throw LDAPError(code: -1, message: "Não foi possível obter o certificado do servidor",
+                            diagnostic: "verifique host e porta (\(ClientCertificates.message(st)))")
+        }
+        try ServerTrust.evaluate(trust, host: host, anchors: anchors, anchorsOnly: anchorsOnly)
+    }
+
+    /// Conecta sem validar e devolve a cadeia de certificados que o servidor apresenta
+    /// (para o usuário inspecionar e escolher em qual CA confiar). Não faz bind.
+    public static func fetchServerCertificates(config: LDAPConnectionConfig) async throws -> [CertificateInfo] {
+        guard config.encryption != .none else { throw LDAPError(code: -1, message: "A conexão não usa TLS") }
+        return try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global().async {
+                var handle: OpaquePointer?
+                guard ldap_initialize(&handle, config.url) == LDAP_SUCCESS, let ld = handle else {
+                    cont.resume(throwing: LDAPError(code: -1, message: "Falha ao inicializar")); return
+                }
+                defer { ldap_unbind_ext_s(ld, nil, nil) }
+                var version = LDAP_VERSION3
+                ldap_set_option(ld, LDAP_OPT_PROTOCOL_VERSION, &version)
+                var tv = timeval(tv_sec: config.timeoutSeconds, tv_usec: 0)
+                ldap_set_option(ld, LDAP_OPT_NETWORK_TIMEOUT, &tv)
+                var req = LDAP_OPT_X_TLS_NEVER
+                ldap_set_option(ld, LDAP_OPT_X_TLS_REQUIRE_CERT, &req)
+                var newCtx: Int32 = 0
+                ldap_set_option(ld, LDAP_OPT_X_TLS_NEWCTX, &newCtx)
+                guard let client = ldapstudio_tls_client_create(nil) else {
+                    cont.resume(throwing: LDAPError(code: -1, message: "Falha ao preparar TLS")); return
+                }
+                defer { ldapstudio_tls_client_free(client) }
+                _ = ldapstudio_tls_set_client(ld, client)
+                if config.encryption == .startTLS {
+                    let rc = ldap_start_tls_s(ld, nil, nil)
+                    if rc != LDAP_SUCCESS { cont.resume(throwing: error(ld, rc)); return }
+                } else {
+                    establish(ld)
+                }
+                guard let trust = peerTrust(client).1 else {
+                    cont.resume(throwing: LDAPError(code: -1, message: "O servidor não apresentou certificado TLS",
+                                                    diagnostic: "verifique host, porta e criptografia")); return
+                }
+                // Avalia (sem exigir sucesso) para o macOS completar a cadeia com intermediários conhecidos.
+                _ = SecTrustEvaluateWithError(trust, nil)
+                cont.resume(returning: ServerTrust.chain(trust).map(ServerTrust.info))
+            }
+        }
+    }
+
     /// Lança erro se o callback TLS não conseguiu apresentar o certificado de cliente.
     private func checkClientCertificate() throws {
         guard let c = tlsClient?.pointee else { return }
@@ -147,6 +242,14 @@ public final class LDAPConnection: @unchecked Sendable {
 
     /// Indica se o certificado de cliente foi apresentado no handshake (após conectar).
     public var clientCertificatePresented: Bool { queue.sync { (tlsClient?.pointee.applied ?? 0) != 0 } }
+
+    /// Cadeia apresentada pelo servidor nesta conexão (após conectar com TLS).
+    public var serverCertificates: [CertificateInfo] {
+        queue.sync {
+            guard let client = tlsClient, let trust = Self.peerTrust(client).1 else { return [] }
+            return ServerTrust.chain(trust).map(ServerTrust.info)
+        }
+    }
 
     private static func bind(_ ld: OpaquePointer, config: LDAPConnectionConfig, password: String) throws {
         if config.authMethod == .sasl {

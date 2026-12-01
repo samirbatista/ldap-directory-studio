@@ -136,6 +136,14 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
     /// Caminho do arquivo .p12 (origem .pkcs12); a senha do arquivo fica no Keychain.
     public var clientCertPath: String
 
+    // Validação do certificado do servidor
+    /// CA(s) confiáveis desta conexão, em PEM. Vazio = confiança do macOS.
+    public var serverCAPEM: String
+    /// Confiar apenas nas CAs desta conexão (ignora as raízes do sistema).
+    public var serverCAOnly: Bool
+    /// Modo escolhido explicitamente (nil = derivado de trustAllCertificates/serverCAPEM).
+    public var serverTrust: ServerTrustMode?
+
     public init(
         id: UUID = UUID(), name: String = "Nova conexão", host: String = "localhost", port: Int = 389,
         encryption: LDAPEncryption = .none, trustAllCertificates: Bool = false,
@@ -145,7 +153,8 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
         saslAuthzID: String = "", saslSecProps: String = "", saslNoCanonicalize: Bool = false,
         kerberosPrincipal: String = "",
         clientCertSource: ClientCertificateSource = .none, clientCertRef: Data? = nil,
-        clientCertLabel: String = "", clientCertPath: String = ""
+        clientCertLabel: String = "", clientCertPath: String = "",
+        serverCAPEM: String = "", serverCAOnly: Bool = false
     ) {
         self.id = id; self.name = name; self.host = host; self.port = port
         self.encryption = encryption; self.trustAllCertificates = trustAllCertificates
@@ -157,6 +166,7 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
         self.saslNoCanonicalize = saslNoCanonicalize; self.kerberosPrincipal = kerberosPrincipal
         self.clientCertSource = clientCertSource; self.clientCertRef = clientCertRef
         self.clientCertLabel = clientCertLabel; self.clientCertPath = clientCertPath
+        self.serverCAPEM = serverCAPEM; self.serverCAOnly = serverCAOnly
     }
 
     /// Decodificação tolerante: arquivos de versões anteriores não têm os campos SASL.
@@ -187,6 +197,9 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
         clientCertRef = try c.decodeIfPresent(Data.self, forKey: .clientCertRef)
         clientCertLabel = try c.decodeIfPresent(String.self, forKey: .clientCertLabel) ?? ""
         clientCertPath = try c.decodeIfPresent(String.self, forKey: .clientCertPath) ?? ""
+        serverCAPEM = try c.decodeIfPresent(String.self, forKey: .serverCAPEM) ?? ""
+        serverCAOnly = try c.decodeIfPresent(Bool.self, forKey: .serverCAOnly) ?? false
+        serverTrust = try c.decodeIfPresent(ServerTrustMode.self, forKey: .serverTrust)
     }
 
     public var url: String {
@@ -209,6 +222,19 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
     public var usesKerberos: Bool { authMethod == .sasl && (mechanism?.usesKerberos ?? false) }
 
     public var usesClientCertificate: Bool { encryption != .none && clientCertSource != .none }
+
+    /// Modo de validação do servidor derivado das opções (compatível com trustAllCertificates).
+    public var serverTrustMode: ServerTrustMode {
+        get {
+            if let m = serverTrust { return m }
+            if trustAllCertificates { return .none }
+            return serverCAPEM.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .system : .customCA
+        }
+        set {
+            serverTrust = newValue
+            trustAllCertificates = newValue == .none
+        }
+    }
     public var isExternal: Bool { authMethod == .sasl && mechanism == .external }
 
     /// Descrição curta da identidade usada no bind.
