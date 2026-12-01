@@ -35,7 +35,7 @@ struct SchemaWriteIntegrationTests {
         var attr = AttributeTypeDraft()
         attr.oid = SchemaOID.uuidOID()
         attr.names = ["lsBadge\(suffix)"]
-        attr.desc = "Crachá (teste do LDAP Studio)"
+        attr.desc = "Crachá (teste do LDAP Directory Studio)"
         attr.equality = "caseIgnoreMatch"
         attr.syntax = "1.3.6.1.4.1.1466.115.121.1.15"
         attr.syntaxLength = 64

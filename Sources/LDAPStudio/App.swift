@@ -18,7 +18,7 @@ struct LDAPStudioApp: App {
     @ViewState private var model = AppModel()
 
     var body: some Scene {
-        WindowGroup("LDAP Studio", id: "main") {
+        WindowGroup("LDAP Directory Studio", id: "main") {
             ContentView()
                 .environment(model)
                 .frame(minWidth: 1000, minHeight: 600)

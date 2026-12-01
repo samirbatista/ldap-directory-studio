@@ -38,8 +38,8 @@ import Testing
         a.syntax = "1.3.6.1.4.1.1466.115.121.1.27"
         a.syntaxLength = 10
         a.singleValue = true
-        a.extensions = [SchemaExtension(name: "X-ORIGIN", values: ["LDAP Studio"])]
-        #expect(a.definition == "( 1.3.6.1.4.1.99999.1.1 NAME ( 'employeeBadge' 'badge' ) DESC 'Crachá do funcionário (d\\27Ávila)' EQUALITY integerMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.27{10} SINGLE-VALUE X-ORIGIN 'LDAP Studio' )")
+        a.extensions = [SchemaExtension(name: "X-ORIGIN", values: ["LDAP Directory Studio"])]
+        #expect(a.definition == "( 1.3.6.1.4.1.99999.1.1 NAME ( 'employeeBadge' 'badge' ) DESC 'Crachá do funcionário (d\\27Ávila)' EQUALITY integerMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.27{10} SINGLE-VALUE X-ORIGIN 'LDAP Directory Studio' )")
         let parsed = try #require(SchemaParser.parse(a.definition))
         #expect(AttributeTypeDraft(parsed) == a)
     }

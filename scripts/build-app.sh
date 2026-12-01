@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Gera build/LDAP Studio.app (release, assinatura ad-hoc).
+# Gera build/LDAP Directory Studio.app (release, assinatura ad-hoc).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CONFIG=${CONFIG:-release}
-APP="build/LDAP Studio.app"
+APP="build/LDAP Directory Studio.app"
 VERSION=${VERSION:-0.1.0}
 
 swift build -c "$CONFIG" --product LDAPStudio
@@ -20,8 +20,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>LDAP Studio</string>
-  <key>CFBundleDisplayName</key><string>LDAP Studio</string>
+  <key>CFBundleName</key><string>LDAP Directory Studio</string>
+  <key>CFBundleDisplayName</key><string>LDAP Directory Studio</string>
   <key>CFBundleIdentifier</key><string>local.ldapstudio.app</string>
   <key>CFBundleExecutable</key><string>LDAPStudio</string>
   <key>CFBundlePackageType</key><string>APPL</string>

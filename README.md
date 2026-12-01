@@ -1,4 +1,4 @@
-# LDAP Studio — cliente LDAP nativo para macOS
+# LDAP Directory Studio — cliente LDAP nativo para macOS
 
 Navegador e editor de diretórios LDAP escrito em **Swift + SwiftUI**, inspirado no fluxo de
 trabalho do [Apache Directory Studio](https://github.com/apache/directory-studio) (Java/Eclipse RCP),
@@ -278,8 +278,8 @@ Cyrus SASL (`/usr/lib/sasl2`) e o `GSS.framework` do sistema, então não há de
 Requer macOS 14+ e Swift 6 (basta o Command Line Tools; Xcode é opcional).
 
 ```bash
-./scripts/build-app.sh          # gera "build/LDAP Studio.app" (release, assinatura ad-hoc)
-open "build/LDAP Studio.app"
+./scripts/build-app.sh          # gera "build/LDAP Directory Studio.app" (release, assinatura ad-hoc)
+open "build/LDAP Directory Studio.app"
 ```
 
 Para desenvolvimento: `swift run LDAPStudio`.
@@ -334,7 +334,7 @@ LDAP_AD_IT=1 ./scripts/test.sh --filter ActiveDirectory
 
 Para GSSAPI o teste usa o IP da rede local, e não `localhost`/`127.0.0.1`: o macOS trata endereços
 de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servidor, abra-o com
-`open --env KRB5_CONFIG="$PWD/build/krb5-test.conf" "build/LDAP Studio.app"`.
+`open --env KRB5_CONFIG="$PWD/build/krb5-test.conf" "build/LDAP Directory Studio.app"`.
 
 ## Observações
 

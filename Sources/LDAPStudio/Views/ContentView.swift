@@ -28,7 +28,7 @@ struct ContentView: View {
             }
         }
         .focusedSceneValue(\.session, model.selectedSession)
-        .navigationTitle(model.selectedSession?.config.name ?? "LDAP Studio")
+        .navigationTitle(model.selectedSession?.config.name ?? "LDAP Directory Studio")
         .sheet(item: $model.editing) { config in
             ConnectionEditor(config: config)
         }
@@ -58,7 +58,7 @@ struct WelcomeView: View {
             Image(systemName: "point.3.connected.trianglepath.dotted")
                 .font(.system(size: 56))
                 .foregroundStyle(.tint)
-            Text("LDAP Studio").font(.largeTitle.bold())
+            Text("LDAP Directory Studio").font(.largeTitle.bold())
             Text("Navegador e editor de diretórios LDAP nativo para macOS.")
                 .foregroundStyle(.secondary)
             Button("Nova conexão…") { model.newConnection() }

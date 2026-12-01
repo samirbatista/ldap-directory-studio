@@ -289,7 +289,7 @@ struct SchemaElementEditor: View {
                 Button("Ver LDIF da alteração…") { showLDIF = true }.disabled(plan == nil)
                 Button("Exportar LDIF…") { export(plan?.ldif ?? "", name: "\(draft.name).ldif") }.disabled(plan == nil)
                 Button("Exportar arquivo .schema…") {
-                    export(SchemaExport.openLDAPSchemaFile([draft], header: "Gerado pelo LDAP Studio"), name: "\(draft.name).schema")
+                    export(SchemaExport.openLDAPSchemaFile([draft], header: "Gerado pelo LDAP Directory Studio"), name: "\(draft.name).schema")
                 }
             } label: { Label("Exportar", systemImage: "square.and.arrow.up") }
                 .fixedSize()

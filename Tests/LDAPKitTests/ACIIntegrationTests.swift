@@ -120,7 +120,7 @@ struct DSACIIntegrationTests {
         #expect(before.attributes.first { $0.name.lowercased() == "description" }?.rights.contains("r") != true)
 
         var aci = DSACI()
-        aci.name = "LDAP Studio teste: ana lê services"
+        aci.name = "LDAP Directory Studio teste: ana lê services"
         aci.targets = [DSACITarget(.targetattr, "*")]
         aci.permissions = [DSACIPermission(rights: ["read", "search", "compare"],
                                            conditions: [DSBindCondition(.userdn, "=", "ldap:///\(ana)")])]
