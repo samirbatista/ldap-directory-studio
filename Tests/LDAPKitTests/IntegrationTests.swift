@@ -80,3 +80,34 @@ struct IntegrationTests {
         #expect(s.isBinary("userPassword"))
     }
 }
+
+/// Comparação e sincronização de entradas no servidor real (restaura no final).
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["LDAP_IT"] == "1"), .serialized)
+struct EntryComparisonIntegrationTests {
+    @Test func syncAndRestore() async throws {
+        let c = LDAPConnection(config: LDAPConnectionConfig(host: "127.0.0.1", port: 3389, bindDN: "cn=admin,dc=example,dc=org"),
+                               password: "admin")
+        try await c.connect()
+        let dnA = "uid=user0001,ou=People,dc=example,dc=org", dnB = "uid=user0002,ou=People,dc=example,dc=org"
+        let a = try #require(try await c.entry(dnA, attributes: ["*"]))
+        let original = try #require(try await c.entry(dnB, attributes: ["*"]))
+
+        let attrs = ["mail", "cn", "uid"]
+        let plan = EntryComparison.syncPlan(from: a, to: original, attributes: attrs)
+        #expect(plan.skipped.contains { $0.contains("RDN") })
+        try await c.modify(dn: dnB, modifications: plan.modifications)
+
+        let synced = try #require(try await c.entry(dnB, attributes: ["*"]))
+        let diff = EntryComparison.compare(a, synced)
+        #expect(diff.first { $0.id == "mail" }?.status == .same)
+        #expect(diff.first { $0.id == "cn" }?.status == .same)
+        // O RDN (user0002) continua lá, junto com o valor copiado.
+        #expect(Set(synced.strings("uid")) == ["user0001", "user0002"])
+
+        // Restaura B usando a própria cópia original como fonte.
+        let restore = EntryComparison.syncPlan(from: original, to: synced, attributes: attrs)
+        try await c.modify(dn: dnB, modifications: restore.modifications)
+        let back = try #require(try await c.entry(dnB, attributes: ["*"]))
+        #expect(EntryComparison.compare(original, back).allSatisfy { $0.status == .same })
+    }
+}

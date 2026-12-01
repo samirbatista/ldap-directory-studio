@@ -17,6 +17,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **Editor de entrada** | Tabela atributo/valor com objectClass → RDN → MUST → MAY → operacionais; editar, adicionar e excluir valores; novo atributo com sugestões do schema; valores binários (hex dump, importar/exportar arquivo, prévia de `jpegPhoto`); editor de `userPassword` com hash SSHA/SHA/SSHA-256/SSHA-512; ver como LDIF |
 | **Operações** | Nova entrada (modelos + escolha de object classes + formulário gerado a partir dos atributos obrigatórios), renomear/mover (modrdn), excluir (inclusive subárvore recursiva) |
 | **Busca** | Base, filtro, escopo, atributos, limite; filtros prontos; histórico (guardado entre sessões); **buscas salvas** com nome; resultados em tabela com detalhes; "Mostrar na árvore"; exportar LDIF/CSV |
+| **Comparar entradas** | Marque uma entrada como A e compare com outra, inclusive de outra conexão; diferenças por atributo e valor, filtros (só diferenças, ignorar maiúsculas, operacionais) e cópia de atributos A→B ou B→A com prévia em LDIF |
 | **Favoritos** | Marque entradas com a estrela (⌘D) ou pelo menu da árvore; ficam no topo da árvore, por conexão, e acompanham renomeações/movimentações feitas no app |
 | **Esquema** | Navegador de object classes, tipos de atributo, sintaxes e regras de comparação, com links entre definições, herança de MUST, subclasses e "usado por" |
 | **Editor de ACI** | OpenLDAP: regras `olcAccess` de cada banco do cn=config (alvo, cláusulas `by`, nível/privilégios, controle), reordenação e **simulador de acesso**; 389-DS/Red Hat DS/Oracle DSEE: ACIs do atributo `aci` (alvos, allow/deny, direitos, bind rules) com **direitos efetivos** calculados pelo servidor |
@@ -141,6 +142,25 @@ perdidas) e continuam editáveis pelo LDIF. O formato `ACIItem` do ApacheDS não
 
 ![Favoritos e buscas salvas](docs/screenshot-favoritos.jpg)
 
+## Comparar entradas
+
+1. Na entrada de referência, use **Marcar como A para comparação** (menu LDAP ⇧⌘K, botão
+   "Comparar" da barra do editor, ou o menu de contexto da árvore, dos resultados de busca e dos
+   favoritos).
+2. Na outra entrada — da mesma conexão ou de outra conexão aberta —, use **Comparar com A** (⌘K).
+
+A janela mostra cada atributo como diferente, só em A, só em B ou igual, destacando os valores que
+não existem do outro lado. É possível trocar a conexão e o DN de cada lado, inverter A↔B, ignorar
+maiúsculas, incluir atributos operacionais e ver só as diferenças. Senhas (`userPassword`) nunca
+aparecem em claro — só o esquema de hash.
+
+Selecione atributos e use **Copiar A → B** ou **Copiar B → A** para igualar o outro lado: o app
+mostra o LDIF da alteração antes de aplicar. A cópia é feita valor a valor (adiciona os que faltam,
+remove os que sobram), mantém o valor do RDN do destino, adiciona object classes antes dos
+atributos que dependem delas e não toca em atributos operacionais.
+
+![Comparar entradas](docs/screenshot-comparar.jpg)
+
 ## Arquitetura
 
 ```
@@ -153,6 +173,7 @@ Sources/
     DN, LDIF, Schema  parsing de DN (RFC 4514), LDIF (RFC 2849) e schema (RFC 4512)
     SchemaEditing     rascunhos, escrita RFC 4512, validação, OID 2.25, planos para cn=config/subschema
     Library           favoritos, buscas salvas e histórico por conexão (library.json)
+    EntryComparison   diferenças entre entradas e plano de sincronização de atributos
     PasswordHash      {SHA}/{SSHA}/{SHA256}/... via CryptoKit
   LDAPStudio/         app SwiftUI (NavigationSplitView de 3 colunas)
     Model/            AppModel, ConnectionStore (JSON + Keychain), BrowserSession (estado por conexão)
@@ -232,5 +253,5 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
 
 ## Ainda não implementado (em relação ao Directory Studio)
 
-configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), comparação de entradas, drag & drop para mover entradas,
+configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), drag & drop para mover entradas,
 editor LDIF com syntax highlighting e execução parcial.

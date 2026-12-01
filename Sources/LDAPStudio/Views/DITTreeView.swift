@@ -155,6 +155,7 @@ struct DITTreeView: View {
         }
         Divider()
         Button(session.isBookmarked(dn) ? "Remover dos favoritos" : "Adicionar aos favoritos") { session.toggleBookmark(dn) }
+        CompareMenuItems(session: session, dn: dn)
         Button("Buscar a partir daqui…") { session.prepareSearch(base: dn) }
         Button("Copiar DN") {
             NSPasteboard.general.clearContents()
@@ -236,6 +237,7 @@ extension DITTreeView {
         if let b = session.library.bookmarks.first(where: { $0.id == id }) {
             Button("Abrir") { Task { await session.openBookmark(b) } }
             Button("Buscar a partir daqui…") { session.prepareSearch(base: b.dn) }
+            CompareMenuItems(session: session, dn: b.dn)
             Button("Copiar DN") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(b.dn, forType: .string)

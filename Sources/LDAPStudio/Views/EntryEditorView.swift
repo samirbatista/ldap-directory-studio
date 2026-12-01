@@ -25,6 +25,7 @@ struct ValueEditRequest: Identifiable {
 
 struct EntryEditorView: View {
     @Bindable var session: BrowserSession
+    @Environment(AppModel.self) private var model
     @ViewState private var selection = Set<AttrRow.ID>()
     @ViewState private var editRequest: ValueEditRequest? = nil
     @ViewState private var addingAttribute = false
@@ -199,6 +200,16 @@ struct EntryEditorView: View {
                       systemImage: session.isBookmarked(entry.dn) ? "star.fill" : "star")
             }
             .help(session.isBookmarked(entry.dn) ? "Remover dos favoritos (⌘D)" : "Adicionar aos favoritos (⌘D)")
+            Menu {
+                CompareMenuItems(session: session, dn: entry.dn)
+                if model.compareA != nil {
+                    Divider()
+                    Button("Esquecer A") { model.compareA = nil }
+                }
+            } label: {
+                Label("Comparar", systemImage: "arrow.left.arrow.right")
+            }
+            .help(model.compareA.map { "A: \(model.label(for: $0))" } ?? "Marque esta entrada como A e compare com outra")
             Button { addingAttribute = true } label: { Label("Novo atributo", systemImage: "plus") }
                 .help("Adicionar atributo")
                 .disabled(entry.dn.isEmpty)

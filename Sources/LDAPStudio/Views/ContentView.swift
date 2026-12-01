@@ -32,6 +32,9 @@ struct ContentView: View {
         .sheet(item: $model.editing) { config in
             ConnectionEditor(config: config)
         }
+        .sheet(item: $model.comparison) { req in
+            CompareView(request: req)
+        }
         .sheet(item: $model.passwordPrompt) { config in
             PasswordPrompt(config: config)
         }

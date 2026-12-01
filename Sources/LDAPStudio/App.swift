@@ -58,6 +58,22 @@ struct AppCommands: Commands {
             .keyboardShortcut("d")
             .disabled(session?.selectedDN == nil)
 
+            Button("Marcar como A para comparação") {
+                if let s = session, let dn = s.selectedDN { model.compareA = EntryRef(connectionID: s.id, dn: dn) }
+            }
+            .keyboardShortcut("k", modifiers: [.command, .shift])
+            .disabled(session?.selectedDN == nil)
+
+            Button("Comparar com A") {
+                if let s = session, let dn = s.selectedDN, let a = model.compareA {
+                    model.comparison = ComparisonRequest(a: a, b: EntryRef(connectionID: s.id, dn: dn))
+                }
+            }
+            .keyboardShortcut("k")
+            .disabled(session?.selectedDN == nil || model.compareA == nil)
+
+            Divider()
+
             Button("Buscar…") { session?.prepareSearch(base: session?.selectedDN ?? session?.roots.dropFirst().first?.dn ?? "") }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(session == nil)

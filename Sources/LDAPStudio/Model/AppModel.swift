@@ -17,6 +17,15 @@ final class AppModel {
     var passwordPrompt: LDAPConnectionConfig?
     /// Conexão Kerberos aguardando obtenção de ticket.
     var kerberosPrompt: LDAPConnectionConfig?
+    /// Entrada marcada como "A" para comparação e comparação aberta.
+    var compareA: EntryRef?
+    var comparison: ComparisonRequest?
+
+    /// "Conexão: rdn" para menus.
+    func label(for ref: EntryRef) -> String {
+        let name = sessions[ref.connectionID]?.config.name ?? store.connections.first { $0.id == ref.connectionID }?.name ?? "?"
+        return "\(name): \(ref.dn.isEmpty ? "Root DSE" : DN.rdn(ref.dn))"
+    }
 
     var selectedSession: BrowserSession? {
         selectedConnectionID.flatMap { sessions[$0] }
@@ -59,6 +68,7 @@ final class AppModel {
 
     func disconnect(_ id: UUID) {
         guard let s = sessions[id] else { return }
+        if compareA?.connectionID == id { compareA = nil }
         Task {
             await s.disconnect()
             sessions[id] = nil

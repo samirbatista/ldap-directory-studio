@@ -192,6 +192,8 @@ struct SearchView: View {
                         NSPasteboard.general.setString(dn, forType: .string)
                     }
                     Button("Buscar a partir daqui") { session.searchParams.base = dn }
+                    Divider()
+                    CompareMenuItems(session: session, dn: dn)
                 }
             } primaryAction: { ids in
                 if let dn = ids.first { Task { await session.reveal(dn) } }
