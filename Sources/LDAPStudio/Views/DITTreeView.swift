@@ -169,6 +169,15 @@ struct DITTreeView: View {
                 }
             }
         }
+        Menu("Abrir no editor LDIF") {
+            Button("Somente esta entrada") {
+                Task { if let t = await session.exportLDIF(base: dn, scope: .base) { session.openInLDIFEditor(t, append: true) } }
+            }
+            Button("Subárvore inteira") {
+                Task { if let t = await session.exportLDIF(base: dn, scope: .subtree) { session.openInLDIFEditor(t, append: true) } }
+            }
+        }
+        .disabled(isDSE)
         Menu("Exportar LDIF") {
             Button("Somente esta entrada…") { LDIFActions.exportFile(from: session, base: dn, scope: .base) }
             Button("Um nível…") { LDIFActions.exportFile(from: session, base: dn, scope: .oneLevel) }

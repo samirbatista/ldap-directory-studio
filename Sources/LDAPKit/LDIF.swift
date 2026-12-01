@@ -99,77 +99,138 @@ public enum LDIF {
         }
     }
 
-    public struct ParseError: Error, LocalizedError {
+    public struct ParseError: Error, LocalizedError, Sendable, Equatable {
         public let line: Int
         public let message: String
         public var errorDescription: String? { "LDIF linha \(line): \(message)" }
     }
 
     public static func parse(_ text: String) throws -> [Record] {
-        // 1. Desdobra linhas e agrupa em blocos.
-        var blocks: [[(Int, String)]] = []
+        let doc = parseDocument(text)
+        if let e = doc.errors.first { throw e }
+        return doc.records.map(\.record)
+    }
+
+    /// Registro com a posição no texto (linhas 1-based, inclusive).
+    public struct LocatedRecord: Sendable, Equatable {
+        public let record: Record
+        public let lines: ClosedRange<Int>
+    }
+
+    /// Documento LDIF analisado de forma tolerante: um erro num bloco não impede os outros.
+    public struct Document: Sendable {
+        public var records: [LocatedRecord]
+        public var errors: [ParseError]
+        /// Faixas de linhas de todos os blocos (registros válidos e inválidos).
+        public var blocks: [ClosedRange<Int>]
+
+        public init(records: [LocatedRecord] = [], errors: [ParseError] = [], blocks: [ClosedRange<Int>] = []) {
+            self.records = records; self.errors = errors; self.blocks = blocks
+        }
+
+        public func record(atLine line: Int) -> LocatedRecord? { records.first { $0.lines.contains(line) } }
+        public func records(inLines range: ClosedRange<Int>) -> [LocatedRecord] { records.filter { $0.lines.overlaps(range) } }
+        public func errors(inLines range: ClosedRange<Int>) -> [ParseError] { errors.filter { range.contains($0.line) } }
+    }
+
+    public static func parseDocument(_ text: String) -> Document {
+        // 1. Desdobra linhas e agrupa em blocos separados por linha em branco.
+        typealias Block = (lines: [(Int, String)], range: ClosedRange<Int>)
+        var blocks: [Block] = []
         var current: [(Int, String)] = []
+        var first = 0, last = 0
+        func close() {
+            if !current.isEmpty { blocks.append((current, first...last)) }
+            current = []; first = 0
+        }
         let rawLines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var lastWasComment = false
         for (idx, l) in rawLines.enumerated() {
             let n = idx + 1
             if l.hasPrefix(" ") {
-                if var last = current.popLast() {
-                    last.1 += String(l.dropFirst())
-                    current.append(last)
+                // Continuação de comentário é ignorada junto com ele.
+                if lastWasComment { last = n; continue }
+                if var prev = current.popLast() {
+                    prev.1 += String(l.dropFirst())
+                    current.append(prev)
+                    last = n
                 }
                 continue
             }
-            if l.trimmingCharacters(in: .whitespaces).isEmpty {
-                if !current.isEmpty { blocks.append(current); current = [] }
-                continue
-            }
-            if l.hasPrefix("#") { continue }
+            lastWasComment = false
+            if l.trimmingCharacters(in: .whitespaces).isEmpty { close(); continue }
+            if l.hasPrefix("#") { lastWasComment = true; continue }
+            if current.isEmpty { first = n }
             current.append((n, l))
+            last = n
         }
-        if !current.isEmpty { blocks.append(current) }
+        close()
 
         // 2. Interpreta cada bloco.
-        var records: [Record] = []
+        var doc = Document(records: [], errors: [], blocks: blocks.map(\.range))
         for block in blocks {
-            var pairs: [(line: Int, name: String, value: Data)] = []
-            for (n, l) in block {
-                pairs.append(try parseLine(l, lineNumber: n))
-            }
-            if pairs.first?.name.lowercased() == "version" { pairs.removeFirst() }
-            guard let first = pairs.first else { continue }
-            guard first.name.lowercased() == "dn" else {
-                throw ParseError(line: first.line, message: "esperado 'dn:'")
-            }
-            let dn = String(decoding: first.value, as: UTF8.self)
-            var rest = Array(pairs.dropFirst())
-            // Ignora "control:"
-            rest.removeAll { $0.name.lowercased() == "control" }
-
-            if let ct = rest.first, ct.name.lowercased() == "changetype" {
-                let type = String(decoding: ct.value, as: UTF8.self).lowercased()
-                rest.removeFirst()
-                switch type {
-                case "add": records.append(.add(LDAPEntry(dn: dn, attributes: group(rest))))
-                case "delete": records.append(.delete(dn: dn))
-                case "modrdn", "moddn":
-                    func val(_ k: String) -> String? {
-                        rest.first { $0.name.lowercased() == k }.map { String(decoding: $0.value, as: UTF8.self) }
-                    }
-                    guard let newRDN = val("newrdn") else {
-                        throw ParseError(line: ct.line, message: "modrdn sem newrdn")
-                    }
-                    records.append(.modrdn(dn: dn, newRDN: newRDN, deleteOldRDN: val("deleteoldrdn") != "0",
-                                           newSuperior: val("newsuperior")))
-                case "modify":
-                    records.append(.modify(dn: dn, try parseModify(rest)))
-                default:
-                    throw ParseError(line: ct.line, message: "changetype desconhecido: \(type)")
+            do {
+                if let r = try record(from: block.lines) {
+                    doc.records.append(LocatedRecord(record: r, lines: block.range))
                 }
-            } else {
-                records.append(.content(LDAPEntry(dn: dn, attributes: group(rest))))
+            } catch let e as ParseError {
+                doc.errors.append(e)
+            } catch {
+                doc.errors.append(ParseError(line: block.range.lowerBound, message: error.localizedDescription))
             }
         }
-        return records
+        return doc
+    }
+
+    private static func record(from block: [(Int, String)]) throws -> Record? {
+        var pairs: [(line: Int, name: String, value: Data)] = []
+        for (n, l) in block {
+            pairs.append(try parseLine(l, lineNumber: n))
+        }
+        if pairs.first?.name.lowercased() == "version" {
+            let v = String(decoding: pairs[0].value, as: UTF8.self)
+            if v != "1" { throw ParseError(line: pairs[0].line, message: "versão de LDIF não suportada: \(v)") }
+            pairs.removeFirst()
+        }
+        guard let first = pairs.first else { return nil }
+        guard first.name.lowercased() == "dn" else {
+            throw ParseError(line: first.line, message: "esperado 'dn:' no início do registro")
+        }
+        let dn = String(decoding: first.value, as: UTF8.self)
+        var rest = Array(pairs.dropFirst())
+        // Ignora "control:"
+        rest.removeAll { $0.name.lowercased() == "control" }
+
+        if let ct = rest.first, ct.name.lowercased() == "changetype" {
+            let type = String(decoding: ct.value, as: UTF8.self).lowercased()
+            rest.removeFirst()
+            switch type {
+            case "add":
+                if rest.isEmpty { throw ParseError(line: ct.line, message: "add sem atributos") }
+                return .add(LDAPEntry(dn: dn, attributes: group(rest)))
+            case "delete":
+                if let extra = rest.first { throw ParseError(line: extra.line, message: "delete não aceita atributos") }
+                return .delete(dn: dn)
+            case "modrdn", "moddn":
+                func val(_ k: String) -> String? {
+                    rest.first { $0.name.lowercased() == k }.map { String(decoding: $0.value, as: UTF8.self) }
+                }
+                guard let newRDN = val("newrdn") else {
+                    throw ParseError(line: ct.line, message: "modrdn sem newrdn")
+                }
+                if let d = val("deleteoldrdn"), d != "0" && d != "1" {
+                    throw ParseError(line: ct.line, message: "deleteoldrdn deve ser 0 ou 1")
+                }
+                return .modrdn(dn: dn, newRDN: newRDN, deleteOldRDN: val("deleteoldrdn") != "0",
+                               newSuperior: val("newsuperior"))
+            case "modify":
+                return .modify(dn: dn, try parseModify(rest))
+            default:
+                throw ParseError(line: ct.line, message: "changetype desconhecido: \(type)")
+            }
+        }
+        if rest.isEmpty { throw ParseError(line: first.line, message: "registro sem atributos") }
+        return .content(LDAPEntry(dn: dn, attributes: group(rest)))
     }
 
     private static func parseLine(_ l: String, lineNumber: Int) throws -> (line: Int, name: String, value: Data) {
@@ -223,14 +284,24 @@ public enum LDIF {
             case "replace": op = .replace
             default: throw ParseError(line: p.line, message: "operação de modify inválida: \(p.name)")
             }
+            if attr.trimmingCharacters(in: .whitespaces).isEmpty {
+                throw ParseError(line: p.line, message: "\(opName) sem nome de atributo")
+            }
             var values: [Data] = []
             i += 1
+            let base = attr.lowercased().components(separatedBy: ";").first ?? attr.lowercased()
             while i < pairs.count && pairs[i].name != "-" {
+                let vn = pairs[i].name.lowercased().components(separatedBy: ";").first ?? ""
+                if vn != base {
+                    throw ParseError(line: pairs[i].line,
+                                     message: "valor de \"\(pairs[i].name)\" dentro de \"\(opName): \(attr)\" (falta \"-\" entre as operações?)")
+                }
                 values.append(pairs[i].value); i += 1
             }
             i += 1 // pula "-"
             mods.append(LDAPModification(op, attr, values))
         }
+        if mods.isEmpty { throw ParseError(line: pairs.first?.line ?? 0, message: "modify sem operações") }
         return mods
     }
 }

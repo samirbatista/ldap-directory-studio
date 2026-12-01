@@ -59,7 +59,7 @@ struct LogEntry: Identifiable, Hashable {
 }
 
 enum DetailMode: String, CaseIterable, Identifiable {
-    case entry = "Entrada", search = "Busca", schema = "Esquema", access = "Acesso", log = "Log"
+    case entry = "Entrada", search = "Busca", ldif = "LDIF", schema = "Esquema", access = "Acesso", log = "Log"
     var id: String { rawValue }
     var symbol: String {
         switch self {
@@ -67,6 +67,7 @@ enum DetailMode: String, CaseIterable, Identifiable {
         case .search: return "magnifyingglass"
         case .schema: return "list.bullet.rectangle"
         case .access: return "lock.shield"
+        case .ldif: return "doc.plaintext"
         case .log: return "clock.arrow.circlepath"
         }
     }
@@ -113,6 +114,20 @@ final class BrowserSession: Identifiable {
 
     var log: [LogEntry] = []
     var errorMessage: String?
+
+    // Editor LDIF (o texto fica na sessão para sobreviver à troca de aba).
+    var ldifText = ""
+    var ldifSavedText = ""
+    var ldifFileURL: URL?
+    var ldifResults: [LDIFRunResult] = []
+    var ldifRunning = false
+    var ldifDirty: Bool { ldifText != ldifSavedText }
+
+    struct LDIFRunResult: Identifiable, Equatable {
+        let result: LDIFExecutor.Result
+        let lines: ClosedRange<Int>
+        var id: Int { result.index }
+    }
 
     private let password: String
 
@@ -501,29 +516,42 @@ final class BrowserSession: Identifiable {
             report(error)
             return summary
         }
-        for rec in records {
-            do {
-                switch rec {
-                case .content(let e), .add(let e):
-                    try await connection.add(dn: e.dn, attributes: e.attributes)
-                case .delete(let dn):
-                    try await connection.delete(dn: dn)
-                case .modify(let dn, let mods):
-                    try await connection.modify(dn: dn, modifications: mods)
-                case .modrdn(let dn, let newRDN, let del, let sup):
-                    try await connection.rename(dn: dn, newRDN: newRDN, newParent: sup, deleteOldRDN: del)
-                }
-                summary.ok += 1
-            } catch {
-                summary.failed.append((rec.dn, error.localizedDescription))
-                if !continueOnError { break }
-            }
-        }
-        addLog(.modification, "# Importação LDIF: \(summary.ok) aplicada(s), \(summary.failed.count) falha(s)"
-               + summary.failed.map { "\n# \($0.0): \($0.1)" }.joined())
+        let results = await LDIFExecutor.apply(records, on: connection, continueOnError: continueOnError)
+        summary.ok = results.filter(\.ok).count
+        summary.failed = results.compactMap { r in r.error.map { (r.dn, $0) } }
+        await afterLDIFRun(summary.ok, summary.failed, title: "Importação LDIF")
+        return summary
+    }
+
+    /// Executa registros do editor LDIF e guarda os resultados com as linhas de origem.
+    func runLDIF(_ located: [LDIF.LocatedRecord], continueOnError: Bool) async {
+        ldifRunning = true
+        defer { ldifRunning = false }
+        let results = await LDIFExecutor.apply(located.map(\.record), on: connection, continueOnError: continueOnError)
+        ldifResults = results.map { LDIFRunResult(result: $0, lines: located[$0.index].lines) }
+        await afterLDIFRun(results.filter(\.ok).count, results.compactMap { r in r.error.map { (r.dn, $0) } },
+                           title: "Editor LDIF\(ldifFileURL.map { " (\($0.lastPathComponent))" } ?? "")",
+                           skipped: located.count - results.count)
+    }
+
+    private func afterLDIFRun(_ ok: Int, _ failed: [(String, String)], title: String, skipped: Int = 0) async {
+        addLog(.modification, "# \(title): \(ok) aplicado(s), \(failed.count) falha(s)"
+               + (skipped > 0 ? ", \(skipped) não executado(s)" : "")
+               + failed.map { "\n# \($0.0): \($0.1)" }.joined())
         for r in roots where !r.isRootDSE && r.children != nil { await loadChildren(r, force: true) }
         await loadSelectedEntry()
-        return summary
+    }
+
+    /// Abre LDIF no editor (substitui o conteúdo ou acrescenta ao final).
+    func openInLDIFEditor(_ text: String, append: Bool) {
+        if append && !ldifText.isEmpty {
+            ldifText += (ldifText.hasSuffix("\n\n") ? "" : ldifText.hasSuffix("\n") ? "\n" : "\n\n") + text
+        } else {
+            ldifText = text
+            if !append { ldifFileURL = nil; ldifSavedText = "" }
+        }
+        ldifResults = []
+        detailMode = .ldif
     }
 
     // MARK: - Util

@@ -22,7 +22,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **Esquema** | Navegador de object classes, tipos de atributo, sintaxes e regras de comparação, com links entre definições, herança de MUST, subclasses e "usado por" |
 | **Editor de ACI** | OpenLDAP: regras `olcAccess` de cada banco do cn=config (alvo, cláusulas `by`, nível/privilégios, controle), reordenação e **simulador de acesso**; 389-DS/Red Hat DS/Oracle DSEE: ACIs do atributo `aci` (alvos, allow/deny, direitos, bind rules) com **direitos efetivos** calculados pelo servidor |
 | **Editor de esquema** | Criar, editar e duplicar tipos de atributo e object classes com validação (OID, nomes, SUP, sintaxe, regras, MUST/MAY, coerência estrutural/auxiliar), prévia RFC 4512 e OID 2.25 gerado; grava no `cn=config` do OpenLDAP (entrada nova ou existente) ou no subschema (RFC 4512); exporta LDIF e `.schema` |
-| **LDIF** | Exportar entrada/um nível/subárvore; importar (content, add, modify, delete, modrdn) com resumo de erros |
+| **LDIF** | Exportar entrada/um nível/subárvore; importar (content, add, modify, delete, modrdn) com resumo de erros; **editor de LDIF** com realce de sintaxe, números de linha, validação enquanto digita e execução de tudo, do registro atual (⌘↩) ou da seleção |
 | **Log** | Modificações em formato LDIF, buscas, erros; salvar como LDIF |
 
 ![Navegador de esquema](docs/screenshot-esquema.jpg)
@@ -178,6 +178,26 @@ atributos que dependem delas e não toca em atributos operacionais.
 
 ![Comparar entradas](docs/screenshot-comparar.jpg)
 
+## Editor de LDIF
+
+A aba **LDIF** é um editor para scripts de alteração (e LDIF de conteúdo):
+
+- **Realce de sintaxe** (comentários, `dn`, palavras-chave, atributos, valores base64/URL),
+  números de linha e nenhuma substituição automática de aspas ou traços.
+- **Validação enquanto digita**: o painel lateral lista os registros (com tipo e linha) e os erros
+  com a linha — por exemplo, um valor de outro atributo dentro de `replace: mail` (falta o `-`),
+  `modify` sem operações, `deleteoldrdn` diferente de 0/1, base64 inválido. Linhas com erro ficam
+  marcadas em vermelho; clicar num registro, erro ou resultado leva até ele.
+- **Executar tudo**, **o registro atual** (⌘↩, onde está o cursor) ou **a seleção**, sempre com
+  confirmação que resume as operações (exclusões destacadas). Com erros de sintaxe, "tudo" é
+  bloqueado; registro atual e seleção continuam possíveis. Por padrão a execução para no primeiro
+  erro; "Continuar após erro" segue em frente. O resultado de cada registro aparece no painel e no Log.
+- **Inserir** modelos (add, modify, modrdn, delete) e o LDIF da entrada ou subárvore selecionada ou
+  dos resultados da busca; também pelo menu da árvore ("Abrir no editor LDIF") e da busca.
+- **Abrir/Salvar** arquivos `.ldif`; o texto fica na sessão ao trocar de aba.
+
+![Editor de LDIF](docs/screenshot-ldif.jpg)
+
 ## Arquitetura
 
 ```
@@ -191,6 +211,7 @@ Sources/
     SchemaEditing     rascunhos, escrita RFC 4512, validação, OID 2.25, planos para cn=config/subschema
     Library           favoritos, buscas salvas e histórico por conexão (library.json)
     EntryComparison   diferenças entre entradas e plano de sincronização de atributos
+    LDIFTools         realce de sintaxe, executor de registros e modelos (parser tolerante em LDIF.swift)
     PasswordHash      {SHA}/{SSHA}/{SHA256}/... via CryptoKit
   LDAPStudio/         app SwiftUI (NavigationSplitView de 3 colunas)
     Model/            AppModel, ConnectionStore (JSON + Keychain), BrowserSession (estado por conexão)
@@ -270,5 +291,4 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
 
 ## Ainda não implementado (em relação ao Directory Studio)
 
-configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), drag & drop para mover entradas,
-editor LDIF com syntax highlighting e execução parcial.
+configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), drag & drop para mover entradas.

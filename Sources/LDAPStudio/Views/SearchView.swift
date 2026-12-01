@@ -146,6 +146,8 @@ struct SearchView: View {
                     .help("Salvar esta busca com um nome")
                     .fixedSize()
                 Menu {
+                    Button("Abrir no editor LDIF") { session.openInLDIFEditor(LDIF.export(session.searchResults), append: true) }
+                    Divider()
                     Button("Exportar LDIF…") { export(ldif: true) }
                     Button("Exportar CSV…") { export(ldif: false) }
                 } label: { Image(systemName: "square.and.arrow.up") }
