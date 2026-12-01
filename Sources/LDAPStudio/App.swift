@@ -96,6 +96,16 @@ struct AppCommands: Commands {
             .keyboardShortcut("k")
             .disabled(session?.selectedDN == nil || model.compareA == nil)
 
+            if let s = session, s.isActiveDirectory {
+                Menu("Conta do Active Directory") {
+                    if let e = s.currentEntry, ActiveDirectory.isAccount(e) {
+                        ADAccountMenuItems(session: s, entry: e)
+                    } else {
+                        Text("Selecione um usuário ou computador")
+                    }
+                }
+            }
+
             Divider()
 
             Button("Buscar…") { session?.prepareSearch(base: session?.selectedDN ?? session?.roots.dropFirst().first?.dn ?? "") }

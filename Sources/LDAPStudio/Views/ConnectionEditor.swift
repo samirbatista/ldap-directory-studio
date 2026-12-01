@@ -48,7 +48,7 @@ struct ConnectionEditor: View {
                         ForEach(LDAPAuthMethod.allCases) { Text($0.label).tag($0) }
                     }
                     if config.authMethod == .simple {
-                        TextField("Bind DN", text: $config.bindDN, prompt: Text("cn=admin,dc=exemplo,dc=com"))
+                        TextField("Bind DN", text: $config.bindDN, prompt: Text("cn=admin,dc=exemplo,dc=com · AD: usuario@dominio ou DOMINIO\\usuario"))
                         SecureField("Senha", text: $password)
                         Toggle("Salvar senha no Keychain", isOn: $config.savePassword)
                     }
@@ -182,9 +182,14 @@ struct ConnectionEditor: View {
             let c = try await makeConnection()
             try await c.connect()
             let dse = try await c.rootDSE()
-            namingContexts = dse.strings("namingContexts")
+            namingContexts = ActiveDirectory.orderedBases(dse)
             serverMechanisms = dse.strings("supportedSASLMechanisms")
-            let vendor = dse.first("vendorName").map { " — \($0) \(dse.first("vendorVersion") ?? "")" } ?? ""
+            var vendor = dse.first("vendorName").map { " — \($0) \(dse.first("vendorVersion") ?? "")" } ?? ""
+            if ActiveDirectory.isActiveDirectory(dse) {
+                let i = ActiveDirectory.info(dse)
+                vendor = " — Active Directory" + (i.dnsHostName.map { " (\($0))" } ?? "")
+                    + (i.domainFunctionality.map { ", nível do domínio \($0)" } ?? "")
+            }
             let who = await c.whoAmI().map { $0.isEmpty ? "\nAutenticado como: anônimo" : "\nAutenticado como: \($0)" } ?? ""
             let cert = c.clientCertificatePresented ? "\nCertificado de cliente apresentado no TLS" : ""
             testResult = (true, "Conexão e autenticação bem-sucedidas\(vendor)\(who)\(cert)")

@@ -13,8 +13,10 @@ struct AttrRow: Identifiable, Hashable {
     let value: Data
     let kind: Kind
     let binary: Bool
+    var decoded: String? = nil   // valor interpretado (ex.: GUID, SID, data FILETIME, flags do AD)
     var id: String { "\(attribute.lowercased())#\(index)" }
-    var display: String { binary ? LDAPValue.displayString(value) : (String(data: value, encoding: .utf8) ?? LDAPValue.displayString(value)) }
+    var display: String { decoded ?? raw }
+    var raw: String { binary ? LDAPValue.displayString(value) : (String(data: value, encoding: .utf8) ?? LDAPValue.displayString(value)) }
 }
 
 struct ValueEditRequest: Identifiable {
@@ -51,6 +53,10 @@ struct EntryEditorView: View {
             .sheet(isPresented: $showLDIF) {
                 LDIFPreviewSheet(title: entry.dn, text: LDIF.export([entry], includeVersion: false))
             }
+            .sheet(item: Binding(get: { session.adPasswordDN.map(IdentifiedDN.init) },
+                                 set: { session.adPasswordDN = $0?.id })) { req in
+                ADPasswordSheet(session: session, dn: req.id)
+            }
         } else if session.entryLoading {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if session.selectedDN != nil {
@@ -79,6 +85,7 @@ struct EntryEditorView: View {
                 Spacer(minLength: 0)
                 if session.entryLoading { ProgressView().controlSize(.small) }
             }
+            if session.isActiveDirectory { ADAccountBadges(entry: entry) }
             HStack {
                 TextField("Filtrar atributos", text: $filter)
                     .textFieldStyle(.roundedBorder)
@@ -116,8 +123,10 @@ struct EntryEditorView: View {
             else { kind = .may }
             if kind == .operational && !session.showOperational && !entry.dn.isEmpty { continue }
             let binary = schema.isBinary(a.name)
+            let ad = session.isActiveDirectory
             for (i, v) in a.values.enumerated() {
-                out.append(AttrRow(attribute: a.name, index: i, value: v, kind: kind, binary: binary || !LDAPValue.isText(v)))
+                out.append(AttrRow(attribute: a.name, index: i, value: v, kind: kind, binary: binary || !LDAPValue.isText(v),
+                                   decoded: ad ? ActiveDirectory.describe(attribute: a.name, value: v) : nil))
             }
         }
         let f = filter.lowercased()
@@ -210,6 +219,9 @@ struct EntryEditorView: View {
                 Label("Comparar", systemImage: "arrow.left.arrow.right")
             }
             .help(model.compareA.map { "A: \(model.label(for: $0))" } ?? "Marque esta entrada como A e compare com outra")
+            if session.isActiveDirectory && ActiveDirectory.isAccount(entry) {
+                ADAccountMenu(session: session, entry: entry)
+            }
             Button { addingAttribute = true } label: { Label("Novo atributo", systemImage: "plus") }
                 .help("Adicionar atributo")
                 .disabled(entry.dn.isEmpty)
@@ -260,13 +272,18 @@ struct ValueCell: View {
             } else if row.attribute.lowercased() == "userpassword" {
                 Image(systemName: "key").foregroundStyle(.secondary)
             }
+            if row.decoded != nil && row.binary {
+                // GUID/SID: o texto decodificado substitui o hexadecimal
+            } else if row.decoded != nil {
+                Image(systemName: "wand.and.stars").foregroundStyle(.secondary).help("Valor interpretado (Active Directory)")
+            }
             Text(row.attribute.lowercased() == "userpassword" ? maskPassword(row.display) : row.display)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .foregroundStyle(row.kind == .operational ? .secondary : .primary)
-                .font(row.binary ? .callout.monospaced() : .body)
+                .font(row.binary || row.decoded != nil ? .callout.monospaced() : .body)
         }
-        .help(row.binary ? "\(row.value.count) bytes" : row.display)
+        .help(row.decoded != nil ? "Valor bruto: \(row.raw)" : row.binary ? "\(row.value.count) bytes" : row.display)
     }
 
     private func maskPassword(_ s: String) -> String {

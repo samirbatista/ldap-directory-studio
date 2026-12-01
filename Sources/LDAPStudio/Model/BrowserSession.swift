@@ -38,11 +38,11 @@ enum EntryIcon {
     static func symbol(for classes: [String], isRootDSE: Bool = false) -> String {
         if isRootDSE { return "server.rack" }
         let oc = Set(classes.map { $0.lowercased() })
+        if !oc.isDisjoint(with: ["computer", "device", "iphost"]) { return "desktopcomputer" }
         if !oc.isDisjoint(with: ["person", "inetorgperson", "organizationalperson", "user", "posixaccount"]) { return "person" }
         if !oc.isDisjoint(with: ["groupofnames", "groupofuniquenames", "posixgroup", "group", "groupofmembers"]) { return "person.3" }
         if !oc.isDisjoint(with: ["organizationalunit"]) { return "folder" }
         if !oc.isDisjoint(with: ["organization", "dcobject", "domain", "domaindns"]) { return "building.2" }
-        if !oc.isDisjoint(with: ["computer", "device", "iphost"]) { return "desktopcomputer" }
         if !oc.isDisjoint(with: ["organizationalrole", "simplesecurityobject"]) { return "person.badge.key" }
         if !oc.isDisjoint(with: ["container", "builtindomain"]) { return "shippingbox" }
         if !oc.isDisjoint(with: ["subschema", "subentry"]) { return "list.bullet.rectangle" }
@@ -87,6 +87,8 @@ final class BrowserSession: Identifiable {
     var rootDSE: LDAPEntry?
     /// DN autenticado segundo o servidor ("Who am I?").
     var authenticatedDN: String?
+    /// Conta do AD cuja senha está sendo redefinida (abre a folha).
+    var adPasswordDN: String?
     var schema = LDAPSchema()
     var roots: [TreeNode] = []
     private var index: [String: TreeNode] = [:]
@@ -176,7 +178,7 @@ final class BrowserSession: Identifiable {
         do {
             let dse = try await connection.rootDSE()
             rootDSE = dse
-            var bases = config.baseDN.isEmpty ? dse.strings("namingContexts") : [config.baseDN]
+            var bases = config.baseDN.isEmpty ? ActiveDirectory.orderedBases(dse) : [config.baseDN]
             if bases.isEmpty { bases = dse.strings("defaultNamingContext") }
 
             let dseNode = TreeNode(dn: "", label: "Root DSE", objectClasses: [], hasChildren: false, isRootDSE: true)
@@ -187,8 +189,13 @@ final class BrowserSession: Identifiable {
                                  hasChildren: Self.hasSubordinates(e))
                 nodes.append(n)
             }
+            var identity: String?
             if let who = await connection.whoAmI(), who.lowercased().hasPrefix("dn:") {
-                let dn = String(who.dropFirst(3))
+                identity = String(who.dropFirst(3))
+            } else if ActiveDirectory.isActiveDirectory(dse) {
+                identity = await adIdentityDN()
+            }
+            if let dn = identity {
                 authenticatedDN = dn
                 if !dn.isEmpty, !nodes.contains(where: { $0.dn.lowercased() == dn.lowercased() }) {
                     let e = try? await connection.entry(dn, attributes: ["objectClass", "hasSubordinates"])
@@ -370,7 +377,11 @@ final class BrowserSession: Identifiable {
 
     func deleteEntry(_ dn: String, recursive: Bool) async {
         do {
-            if recursive {
+            if recursive, adInfo?.supportsTreeDelete == true {
+                // AD: uma única operação com o controle Tree Delete (também remove objetos protegidos do cliente).
+                try await connection.treeDelete(dn: dn)
+                addLog(.modification, "dn: \(dn)\ncontrol: \(ActiveDirectory.treeDeleteControl) true\nchangetype: delete")
+            } else if recursive {
                 let n = try await connection.deleteRecursive(dn: dn)
                 addLog(.modification, "dn: \(dn)\nchangetype: delete\n# exclusão recursiva: \(n) entradas")
             } else {

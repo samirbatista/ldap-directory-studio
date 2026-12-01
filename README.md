@@ -23,6 +23,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **Editor de ACI** | OpenLDAP: regras `olcAccess` de cada banco do cn=config (alvo, cláusulas `by`, nível/privilégios, controle), reordenação e **simulador de acesso**; 389-DS/Red Hat DS/Oracle DSEE: ACIs do atributo `aci` (alvos, allow/deny, direitos, bind rules) com **direitos efetivos** calculados pelo servidor |
 | **Editor de esquema** | Criar, editar e duplicar tipos de atributo e object classes com validação (OID, nomes, SUP, sintaxe, regras, MUST/MAY, coerência estrutural/auxiliar), prévia RFC 4512 e OID 2.25 gerado; grava no `cn=config` do OpenLDAP (entrada nova ou existente) ou no subschema (RFC 4512); exporta LDIF e `.schema` |
 | **LDIF** | Exportar entrada/um nível/subárvore; importar (content, add, modify, delete, modrdn) com resumo de erros; **editor de LDIF** com realce de sintaxe, números de linha, validação enquanto digita e execução de tudo, do registro atual (⌘↩) ou da seleção |
+| **Active Directory** | Detecção pelo Root DSE, bind com `usuario@dominio` ou `DOMINIO\usuario`, domínio padrão como primeira base; GUID, SID, datas FILETIME e flags (`userAccountControl`, `groupType`, `sAMAccountType`) legíveis; *range retrieval* de grupos grandes; redefinir senha, habilitar/desabilitar, desbloquear, exigir troca de senha; exclusão de subárvore com Tree Delete |
 | **Log** | Modificações em formato LDIF, buscas, erros; salvar como LDIF |
 
 ![Navegador de esquema](docs/screenshot-esquema.jpg)
@@ -216,6 +217,38 @@ A aba **LDIF** é um editor para scripts de alteração (e LDIF de conteúdo):
 
 ![Mover entrada](docs/screenshot-mover.jpg)
 
+## Active Directory
+
+O app reconhece um controlador de domínio (Active Directory ou Samba AD) pelo
+`supportedCapabilities` do Root DSE e então:
+
+- **Bind:** além do DN, aceita `usuario@dominio` (UPN) e `DOMINIO\usuario` no campo Bind DN. O
+  "Testar conexão" mostra o nome do DC e o nível funcional do domínio. Como o AD não responde
+  "Who am I?" com um DN, o app procura a entrada do usuário conectado para mostrá-la na árvore.
+- **Bases:** o `defaultNamingContext` vem primeiro e já aberto; Configuration, Schema e as zonas DNS
+  continuam disponíveis.
+- **Valores legíveis:** `objectGUID` (GUID no formato do Windows), `objectSid` (`S-1-5-21-…`),
+  datas FILETIME (`pwdLastSet`, `lastLogon`, `lastLogonTimestamp`, `accountExpires`, `lockoutTime`,
+  `badPasswordTime`…, com "nunca"/"nunca expira"), `userAccountControl` com os nomes das flags,
+  `groupType` (segurança/distribuição e escopo) e `sAMAccountType`. O valor bruto continua na dica
+  e na edição.
+- **Grupos grandes:** o AD devolve atributos multivalorados grandes em faixas (`member;range=0-1499`);
+  o app busca as faixas seguintes sozinho e mostra todos os valores como `member`, em qualquer
+  busca ou entrada.
+- **Contas:** em usuários e computadores, o cabeçalho mostra se a conta está habilitada, bloqueada,
+  com troca de senha pendente ou com senha que não expira, e o botão **Conta** (também em
+  LDAP ▸ Conta do Active Directory) redefine a senha (`unicodePwd`, com opção de exigir troca no
+  próximo logon e desbloquear), habilita/desabilita, desbloqueia e liga/desliga "senha nunca expira".
+  O AD só aceita troca de senha em conexão cifrada: a folha avisa quando a conexão não usa LDAPS ou
+  StartTLS, e erros de política de senha ou de permissão vêm explicados.
+- **Excluir subárvore:** usa o controle *Tree Delete* (1.2.840.113556.1.4.805) numa única
+  operação, em vez de apagar entrada por entrada.
+
+Gravar o schema do AD não é suportado: mudanças de schema no AD são permanentes, valem para a
+floresta inteira e exigem o grupo Schema Admins.
+
+![Active Directory](docs/screenshot-active-directory.jpg)
+
 ## Arquitetura
 
 ```
@@ -291,6 +324,14 @@ docker exec ds389-teste dsconf localhost backend create --suffix dc=example,dc=c
 LDAP_389_IT=1 ./scripts/test.sh --filter DSACI
 ```
 
+Testes de Active Directory (Samba AD DC num container, domínio `AD.EXAMPLE.TEST`, com um grupo de
+1600 membros para o *range retrieval*):
+
+```bash
+./scripts/test-server-ad.sh
+LDAP_AD_IT=1 ./scripts/test.sh --filter ActiveDirectory
+```
+
 Para GSSAPI o teste usa o IP da rede local, e não `localhost`/`127.0.0.1`: o macOS trata endereços
 de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servidor, abra-o com
 `open --env KRB5_CONFIG="$PWD/build/krb5-test.conf" "build/LDAP Studio.app"`.
@@ -310,4 +351,4 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
 
 ## Ainda não implementado (em relação ao Directory Studio)
 
-configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem).
+configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), editor de permissões do AD (`nTSecurityDescriptor`).

@@ -372,8 +372,10 @@ public final class LDAPConnection: @unchecked Sendable {
         while true {
             do {
                 return try await run { ld in
-                    try Self.doSearch(ld, base: base, scope: scope, filter: filter, attributes: attributes,
-                                      sizeLimit: limit, pageSize: pageSize, timeout: timeout, controls: controls)
+                    var r = try Self.doSearch(ld, base: base, scope: scope, filter: filter, attributes: attributes,
+                                              sizeLimit: limit, pageSize: pageSize, timeout: timeout, controls: controls)
+                    r.entries = try Self.completeRanges(ld, r.entries, timeout: timeout)
+                    return r
                 }
             } catch let e as LDAPError where (e.code == LDAP_BUSY || e.code == LDAP_UNAVAILABLE) && attempt < 3 {
                 attempt += 1
@@ -387,25 +389,8 @@ public final class LDAPConnection: @unchecked Sendable {
         sizeLimit: Int, pageSize: Int, timeout: Int, controls: [RequestControl] = []
     ) throws -> LDAPSearchResult {
         // Controles extras da requisição (ex.: Get Effective Rights), repetidos em cada página.
-        var extraCtrls: [UnsafeMutablePointer<LDAPControl>?] = []
+        let extraCtrls = try makeControls(ld, controls)
         defer { extraCtrls.forEach { ldap_control_free($0) } }
-        for c in controls {
-            var ctrl: UnsafeMutablePointer<LDAPControl>? = nil
-            let rc: Int32
-            if let value = c.value {
-                var bytes = Array(value) + [0]  // ponteiro válido mesmo com valor vazio
-                rc = bytes.withUnsafeMutableBufferPointer { buf -> Int32 in
-                    buf.withMemoryRebound(to: CChar.self) { cbuf in
-                        var bv = berval(bv_len: ber_len_t(value.count), bv_val: cbuf.baseAddress)
-                        return ldap_control_create(c.oid, c.critical ? 1 : 0, &bv, 1, &ctrl)  // dupval=1: copia
-                    }
-                }
-            } else {
-                rc = ldap_control_create(c.oid, c.critical ? 1 : 0, nil, 1, &ctrl)
-            }
-            try check(ld, rc)
-            extraCtrls.append(ctrl)
-        }
         let attrs = CStringArray(attributes)
         var entries: [LDAPEntry] = []
         var referrals: [String] = []
@@ -482,6 +467,66 @@ public final class LDAPConnection: @unchecked Sendable {
         } while cookie != nil
 
         return LDAPSearchResult(entries: entries, truncated: truncated, referrals: referrals)
+    }
+
+    /// Cria os controles LDAP (o chamador libera com ldap_control_free).
+    static func makeControls(_ ld: OpaquePointer, _ controls: [RequestControl]) throws -> [UnsafeMutablePointer<LDAPControl>?] {
+        var out: [UnsafeMutablePointer<LDAPControl>?] = []
+        do {
+            for c in controls {
+                var ctrl: UnsafeMutablePointer<LDAPControl>? = nil
+                let rc: Int32
+                if let value = c.value {
+                    var bytes = Array(value) + [0]  // ponteiro válido mesmo com valor vazio
+                    rc = bytes.withUnsafeMutableBufferPointer { buf -> Int32 in
+                        buf.withMemoryRebound(to: CChar.self) { cbuf in
+                            var bv = berval(bv_len: ber_len_t(value.count), bv_val: cbuf.baseAddress)
+                            return ldap_control_create(c.oid, c.critical ? 1 : 0, &bv, 1, &ctrl)  // dupval=1: copia
+                        }
+                    }
+                } else {
+                    rc = ldap_control_create(c.oid, c.critical ? 1 : 0, nil, 1, &ctrl)
+                }
+                try check(ld, rc)
+                out.append(ctrl)
+            }
+        } catch {
+            out.forEach { ldap_control_free($0) }
+            throw error
+        }
+        return out
+    }
+
+    /// Range retrieval (AD): atributos multivalorados grandes chegam como `member;range=0-1499`.
+    /// Busca as faixas seguintes até `*` e junta tudo no atributo sem a opção de faixa.
+    static func completeRanges(_ ld: OpaquePointer, _ entries: [LDAPEntry], timeout: Int) throws -> [LDAPEntry] {
+        guard entries.contains(where: { $0.attributes.contains { RangeOption.parse($0.name) != nil } }) else { return entries }
+        return try entries.map { e in
+            var out = e
+            for (i, a) in e.attributes.enumerated() {
+                guard var r = RangeOption.parse(a.name) else { continue }
+                var values = a.values
+                var guardCount = 0
+                while let next = r.next, guardCount < 10_000 {
+                    guardCount += 1
+                    let want = "\(r.base);range=\(next)-*"
+                    let attrs = CStringArray([want])
+                    var res: OpaquePointer? = nil
+                    var tv = timeval(tv_sec: timeout * 4, tv_usec: 0)
+                    let rc = ldap_search_ext_s(ld, e.dn, LDAPScope.base.rawValue, "(objectClass=*)", attrs.pointer, 0,
+                                               nil, nil, &tv, 0, &res)
+                    defer { if res != nil { ldap_msgfree(res) } }
+                    if rc != LDAP_SUCCESS { throw error(ld, rc) }
+                    guard let res, let got = parseEntries(ld, res).first,
+                          let ga = got.attributes.first(where: { RangeOption.parse($0.name)?.base.lowercased() == r.base.lowercased() }),
+                          let gr = RangeOption.parse(ga.name) else { break }
+                    values += ga.values
+                    r = gr
+                }
+                out.attributes[i] = LDAPAttribute(name: r.base, values: values)
+            }
+            return out
+        }
     }
 
     private static func parseEntries(_ ld: OpaquePointer, _ res: OpaquePointer) -> [LDAPEntry] {
@@ -574,8 +619,14 @@ public final class LDAPConnection: @unchecked Sendable {
         }
     }
 
-    public func delete(dn: String) async throws {
-        try await run { ld in try Self.check(ld, ldap_delete_ext_s(ld, dn, nil, nil)) }
+    public func delete(dn: String, controls: [RequestControl] = []) async throws {
+        try await run { ld in
+            let ctrls = try Self.makeControls(ld, controls)
+            defer { ctrls.forEach { ldap_control_free($0) } }
+            var list = ctrls + [nil]
+            let rc = list.withUnsafeMutableBufferPointer { ldap_delete_ext_s(ld, dn, ctrls.isEmpty ? nil : $0.baseAddress, nil) }
+            try Self.check(ld, rc)
+        }
     }
 
     /// Exclui a entrada e toda a subárvore abaixo dela. Retorna quantas entradas foram removidas.
