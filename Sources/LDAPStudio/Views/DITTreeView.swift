@@ -156,6 +156,7 @@ struct DITTreeView: View {
         Divider()
         Button(session.isBookmarked(dn) ? "Remover dos favoritos" : "Adicionar aos favoritos") { session.toggleBookmark(dn) }
         CompareMenuItems(session: session, dn: dn)
+        TransferMenuItems(session: session, dn: dn)
         Button("Buscar a partir daqui…") { session.prepareSearch(base: dn) }
         Button("Copiar DN") {
             NSPasteboard.general.clearContents()
@@ -291,7 +292,7 @@ struct TreeNodeRow: View {
 
     var body: some View {
         if node.hasChildren == false {
-            NodeLabel(node: node).tag(node.dn)
+            DraggableNodeLabel(node: node, session: session).tag(node.dn)
         } else {
             DisclosureGroup(isExpanded: $node.isExpanded) {
                 if let kids = node.children {
@@ -310,7 +311,7 @@ struct TreeNodeRow: View {
                     HStack { ProgressView().controlSize(.small); Text("Carregando…").foregroundStyle(.secondary) }
                 }
             } label: {
-                NodeLabel(node: node)
+                DraggableNodeLabel(node: node, session: session)
             }
             .tag(node.dn)
             .onChange(of: node.isExpanded) { _, expanded in
@@ -319,6 +320,29 @@ struct TreeNodeRow: View {
                 }
             }
         }
+    }
+}
+
+/// Rótulo do nó com arrastar (a entrada) e soltar (como novo pai).
+struct DraggableNodeLabel: View {
+    @Environment(AppModel.self) private var model
+    let node: TreeNode
+    let session: BrowserSession
+    @ViewState private var isTargeted = false
+
+    var body: some View {
+        NodeLabel(node: node)
+            .padding(.horizontal, 2)
+            .background(RoundedRectangle(cornerRadius: 4).fill(isTargeted ? Color.accentColor.opacity(0.25) : .clear))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(isTargeted ? Color.accentColor : .clear, lineWidth: 1.5))
+            .onDrag {
+                guard !node.isRootDSE else { return NSItemProvider() }
+                model.dragging = EntryRef(connectionID: session.id, dn: node.dn)
+                // Fora do app, soltar a entrada entrega o DN como texto.
+                return NSItemProvider(object: node.dn as NSString)
+            }
+            .onDrop(of: [.plainText, .text, .utf8PlainText],
+                    delegate: EntryDropDelegate(model: model, session: session, target: node, isTargeted: $isTargeted))
     }
 }
 

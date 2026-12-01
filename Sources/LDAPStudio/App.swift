@@ -58,6 +58,30 @@ struct AppCommands: Commands {
             .keyboardShortcut("d")
             .disabled(session?.selectedDN == nil)
 
+            Button("Recortar entrada") {
+                if let s = session, let dn = s.selectedDN, !dn.isEmpty {
+                    model.entryClipboard = EntryClipboard(ref: EntryRef(connectionID: s.id, dn: dn), mode: .move)
+                }
+            }
+            .keyboardShortcut("x", modifiers: [.command, .option])
+            .disabled(session?.selectedDN?.isEmpty != false)
+
+            Button("Copiar entrada") {
+                if let s = session, let dn = s.selectedDN, !dn.isEmpty {
+                    model.entryClipboard = EntryClipboard(ref: EntryRef(connectionID: s.id, dn: dn), mode: .copy)
+                }
+            }
+            .keyboardShortcut("c", modifiers: [.command, .option])
+            .disabled(session?.selectedDN?.isEmpty != false)
+
+            Button("Colar entrada aqui") {
+                if let s = session, let dn = s.selectedDN { model.paste(into: s, parent: dn) }
+            }
+            .keyboardShortcut("v", modifiers: [.command, .option])
+            .disabled(session?.selectedDN?.isEmpty != false || model.entryClipboard == nil)
+
+            Divider()
+
             Button("Marcar como A para comparação") {
                 if let s = session, let dn = s.selectedDN { model.compareA = EntryRef(connectionID: s.id, dn: dn) }
             }

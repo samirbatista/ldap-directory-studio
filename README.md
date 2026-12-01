@@ -15,7 +15,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **SASL / Kerberos** | GSSAPI e GSS-SPNEGO (Kerberos), DIGEST-MD5, CRAM-MD5, PLAIN, NTLM ou qualquer mecanismo do Cyrus SASL; realm, authzid (proxy), propriedades de segurança e opção de não canonicalizar o host; lista os tickets Kerberos atuais e obtém um ticket com principal + senha (como `kinit`), pedindo-o automaticamente ao conectar sem ticket válido |
 | **Árvore (DIT)** | Carregamento sob demanda (`hasSubordinates`/`numSubordinates`), ícones por objectClass, Root DSE, "Ir para DN…", paginação RFC 2696 para diretórios grandes (AD, OpenLDAP com `sizelimit`) |
 | **Editor de entrada** | Tabela atributo/valor com objectClass → RDN → MUST → MAY → operacionais; editar, adicionar e excluir valores; novo atributo com sugestões do schema; valores binários (hex dump, importar/exportar arquivo, prévia de `jpegPhoto`); editor de `userPassword` com hash SSHA/SHA/SSHA-256/SSHA-512; ver como LDIF |
-| **Operações** | Nova entrada (modelos + escolha de object classes + formulário gerado a partir dos atributos obrigatórios), renomear/mover (modrdn), excluir (inclusive subárvore recursiva) |
+| **Operações** | Nova entrada (modelos + escolha de object classes + formulário gerado a partir dos atributos obrigatórios), renomear/mover (modrdn), excluir (inclusive subárvore recursiva), **arrastar e soltar** para mover ou copiar (também entre conexões) e recortar/copiar/colar entradas |
 | **Busca** | Base, filtro, escopo, atributos, limite; filtros prontos; histórico (guardado entre sessões); **buscas salvas** com nome; resultados em tabela com detalhes; "Mostrar na árvore"; exportar LDIF/CSV |
 | **Comparar entradas** | Marque uma entrada como A e compare com outra, inclusive de outra conexão; diferenças por atributo e valor, filtros (só diferenças, ignorar maiúsculas, operacionais) e cópia de atributos A→B ou B→A com prévia em LDIF |
 | **Favoritos** | Marque entradas com a estrela (⌘D) ou pelo menu da árvore; ficam no topo da árvore, por conexão, e acompanham renomeações/movimentações feitas no app |
@@ -198,6 +198,24 @@ A aba **LDIF** é um editor para scripts de alteração (e LDIF de conteúdo):
 
 ![Editor de LDIF](docs/screenshot-ldif.jpg)
 
+## Mover e copiar entradas
+
+- **Arrastar e soltar na árvore:** solte uma entrada sobre outra para torná-la filha dela. Na mesma
+  conexão, **move** (modrdn com novo superior); com **⌥ (Option)** pressionado, **copia**. Soltar
+  numa entrada de outra conexão sempre copia. O destino válido fica destacado; o app impede soltar
+  sobre a própria entrada, dentro da própria subárvore ou no Root DSE. Arrastar para fora do app
+  entrega o DN como texto.
+- **Sem mouse:** "Recortar entrada" / "Copiar entrada" / "Colar entrada aqui" no menu LDAP
+  (⌥⌘X, ⌥⌘C, ⌥⌘V — não conflitam com ⌘X/⌘C/⌘V dos campos de texto) e no menu de contexto.
+- **Confirmação:** mostra origem e DN de destino, permite trocar o RDN no destino e, na cópia,
+  incluir ou não a subárvore (com o número de entradas). Mover uma entrada com filhos move a
+  subárvore inteira quando o servidor suporta; se ele recusar, o app oferece "copiar e excluir o
+  original". A cópia cria os pais antes dos filhos, não leva atributos operacionais, ajusta o
+  atributo do RDN quando ele muda e, se algo falhar no meio, remove o que já tinha criado.
+  Favoritos e bases de buscas salvas acompanham a entrada movida.
+
+![Mover entrada](docs/screenshot-mover.jpg)
+
 ## Arquitetura
 
 ```
@@ -212,6 +230,7 @@ Sources/
     Library           favoritos, buscas salvas e histórico por conexão (library.json)
     EntryComparison   diferenças entre entradas e plano de sincronização de atributos
     LDIFTools         realce de sintaxe, executor de registros e modelos (parser tolerante em LDIF.swift)
+    EntryTransfer     validação de mover/copiar, plano de cópia de subárvore e criação com rollback
     PasswordHash      {SHA}/{SSHA}/{SHA256}/... via CryptoKit
   LDAPStudio/         app SwiftUI (NavigationSplitView de 3 colunas)
     Model/            AppModel, ConnectionStore (JSON + Keychain), BrowserSession (estado por conexão)
@@ -291,4 +310,4 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
 
 ## Ainda não implementado (em relação ao Directory Studio)
 
-configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), drag & drop para mover entradas.
+configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem).

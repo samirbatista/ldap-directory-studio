@@ -20,6 +20,18 @@ final class AppModel {
     /// Entrada marcada como "A" para comparação e comparação aberta.
     var compareA: EntryRef?
     var comparison: ComparisonRequest?
+    /// Arrastar e soltar / recortar-copiar-colar de entradas.
+    var dragging: EntryRef?
+    var entryClipboard: EntryClipboard?
+    var transfer: TransferRequest?
+
+    /// Cola a entrada da área de transferência como filha de `parent`.
+    func paste(into session: BrowserSession, parent: String) {
+        guard let clip = entryClipboard else { return }
+        let mode: EntryTransfer.Mode = clip.ref.connectionID == session.id ? clip.mode : .copy
+        transfer = TransferRequest(source: clip.ref, targetParent: EntryRef(connectionID: session.id, dn: parent), mode: mode)
+        if clip.mode == .move { entryClipboard = nil }
+    }
 
     /// "Conexão: rdn" para menus.
     func label(for ref: EntryRef) -> String {
