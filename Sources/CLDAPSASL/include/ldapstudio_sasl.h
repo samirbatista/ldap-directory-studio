@@ -1,6 +1,7 @@
 #ifndef LDAPSTUDIO_SASL_H
 #define LDAPSTUDIO_SASL_H
 
+#include <stddef.h>
 #include <ldap.h>
 
 /// Valores usados para responder às perguntas do Cyrus SASL durante o bind interativo.
@@ -18,7 +19,11 @@ int ldapstudio_sasl_bind(LDAP *ld, const char *mechanism, const ldapstudio_sasl_
 /// Identidade autenticada após o bind (SASL_USERNAME), ou NULL. Liberar com ldap_memfree.
 char *ldapstudio_sasl_username(LDAP *ld);
 
-#endif
+/// Zera `len` bytes de `p` sem que o compilador remova a escrita (senhas em memória).
+void ldapstudio_secure_zero(void *p, size_t len);
+
+#ifdef __APPLE__
+/* ---- Somente macOS: GSS.framework e SecureTransport (ldapstudio_darwin.c) ---- */
 
 #include <GSS/gssapi.h>
 
@@ -48,3 +53,7 @@ int ldapstudio_tls_set_client(LDAP *ld, ldapstudio_tls_client *client);
 /// Cadeia apresentada pelo servidor na última sessão TLS (SSLCopyPeerTrust). Retorna OSStatus;
 /// `trust` deve ser liberado com CFRelease. Disponível após o handshake.
 int32_t ldapstudio_tls_copy_peer_trust(ldapstudio_tls_client *client, CFTypeRef *trust);
+
+#endif /* __APPLE__ */
+
+#endif /* LDAPSTUDIO_SASL_H */

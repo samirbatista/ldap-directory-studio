@@ -1,0 +1,65 @@
+# Compila e testa em macOS, Linux e Windows.
+#
+#   macOS    pacote inteiro: app, LDAPKit (libldap + Security/GSS) e LDAPCore
+#   Linux    LDAPKit com OpenLDAP/Cyrus SASL do sistema e LDAPCore (camada Platform/Unsupported)
+#   Windows  só LDAPCore: não há OpenLDAP para MSVC; a conexão lá vai usar a wldap32
+#
+# Os testes de integração (servidores LDAP de scripts/test-server-*.sh) não rodam aqui:
+# ficam desligados sem as variáveis LDAP_*_IT.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - name: Build
+        run: swift build
+      - name: Test
+        run: swift test
+
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.2-noble
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependências (OpenLDAP e Cyrus SASL)
+        run: apt-get update -qq && apt-get install -y -qq libldap-dev libsasl2-dev
+      - name: Build
+        run: swift build
+      - name: Test
+        run: swift test
+
+  windows:
+    # windows-2022 (Visual Studio 2022): o windows-latest traz o VS 18 (MSVC 14.52), cuja STL exige
+    # Clang 22 — mais novo que o do Swift 6.2 (erro STL1000 ao compilar o BoringSSL do swift-crypto).
+    # Voltar ao windows-latest quando houver um Swift com Clang 22+.
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+        with:
+          swift-version: swift-6.2-release
+          swift-build: 6.2-RELEASE
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - name: Build (LDAPCore)
+        run: swift build
+      - name: Test (LDAPCoreTests)
+        run: swift test

@@ -15,7 +15,7 @@ for attempt in {1..6}; do
   fi
   if grep -q "plugin for module 'TestingMacros' not found" "$LOG"; then
     echo "(build dos testes: plugin TestingMacros não carregado, tentativa $attempt — recompilando)" >&2
-    touch Tests/LDAPKitTests/*.swift
+    touch Tests/LDAPKitTests/*.swift Tests/LDAPCoreTests/*.swift
     continue
   fi
   cat "$LOG" >&2

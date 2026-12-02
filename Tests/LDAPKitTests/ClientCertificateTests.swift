@@ -1,3 +1,4 @@
+#if os(macOS)  // Keychain e SecIdentity
 import Foundation
 import Testing
 @testable import LDAPKit
@@ -101,3 +102,4 @@ extension ClientCertificateTests {
         #expect(throws: LDAPError.self) { try ClientCertificates.identity(persistentRef: Data([1, 2, 3])) }
     }
 }
+#endif

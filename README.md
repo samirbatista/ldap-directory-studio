@@ -91,7 +91,8 @@ pode ser usado com bind simples ou outros mecanismos, quando o servidor exige TL
 Como funciona: a `libldap` do macOS usa SecureTransport e, nativamente, só procura identidades de
 cliente no **System keychain** (`LDAP_OPT_X_TLS_IDENTITY`) e não aceita arquivos PEM. O app registra
 `LDAP_OPT_X_TLS_CONNECT_CB` e chama `SSLSetCertificate` na sessão antes do handshake
-(`Sources/CLDAPSASL`), o que permite qualquer identidade. Esse callback depende do layout interno da
+(`Sources/CLDAPSASL/ldapstudio_darwin.c`, usado por `Platform/Darwin/PlatformTLS+SecureTransport.swift`),
+o que permite qualquer identidade. Esse callback depende do layout interno da
 sessão TLS da Apple (o `SSLContextRef` é o primeiro campo); o tipo é validado antes do uso e, se
 uma versão futura do macOS mudar isso, a conexão falha com uma mensagem clara em vez de travar.
 O bind EXTERNAL é feito direto (`ldap_sasl_bind_s`, RFC 4422), sem o Cyrus SASL — que recusaria o
@@ -426,25 +427,39 @@ floresta inteira e exigem o grupo Schema Admins.
 
 ```
 Sources/
-  LDAPKit/            biblioteca (sem UI), testável
-    LDAPConnection    wrapper da libldap (OpenLDAP) do macOS, fila serial + async/await
-    Kerberos          tickets via GSS.framework (listar, obter com senha, remover)
-  CLDAPSASL/          shim em C do callback interativo do Cyrus SASL e OIDs do GSS-API
+  LDAPCore/           lógica pura, sem libldap nem APIs da Apple — compila em macOS, Linux e Windows
     Models            config, entrada, atributo (valores como Data), modificação, erros
     DN, LDIF, Schema  parsing de DN (RFC 4514), LDIF (RFC 2849) e schema (RFC 4512)
     SchemaEditing     rascunhos, escrita RFC 4512, validação, OID 2.25, planos para cn=config/subschema
     Library           favoritos, buscas salvas e histórico por conexão (library.json)
     EntryComparison   diferenças entre entradas e plano de sincronização de atributos
     LDIFTools         realce de sintaxe, executor de registros e modelos (parser tolerante em LDIF.swift)
-    EntryTransfer     validação de mover/copiar, plano de cópia de subárvore e criação com rollback
-    PasswordHash      {SHA}/{SSHA}/{SHA256}/... via CryptoKit
+    EntryTransfer     validação de mover/copiar, plano de cópia de subárvore
+    DSACI, OpenLDAPAccess, ActiveDirectory, BatchOperation, Referrals, SearchOptions …
+    ServerTrust       modos de validação, PEM ↔ DER e impressão digital
+    PasswordHash      {SHA}/{SSHA}/{SHA256}/... via CryptoKit (swift-crypto fora da Apple)
+    Platform          tipos comuns da camada de plataforma (credencial Kerberos, identidade…)
+  LDAPKit/            LDAPCore (reexportado) + conexão; quem importa LDAPKit vê os dois
+    LDAPConnection    wrapper da libldap (OpenLDAP), fila serial + async/await
+    Operations/       o que usa a conexão: ACIs, cn=config, AD, lote, cópia, referrals, LDIF
+    Platform/         o que depende do sistema operacional
+      Darwin/         macOS: Kerberos (GSS.framework), certificados de cliente (Keychain),
+                      validação do servidor (SecTrust) e TLS da libldap (SecureTransport)
+      Unsupported/    outros sistemas: compila e recusa com erro claro o que ainda não existe
+  CLDAPSASL/          shim em C: callback do Cyrus SASL e limpeza de senha (portável);
+                      OIDs do GSS-API e callback TLS (só macOS, ldapstudio_darwin.c)
   LDAPStudio/         app SwiftUI (NavigationSplitView de 3 colunas)
     Model/            AppModel, ConnectionStore (JSON + Keychain), BrowserSession (estado por conexão)
     Views/            sidebar, árvore, editor, busca, esquema, log, folhas de diálogo
 ```
 
 O protocolo LDAP usa a `libldap` que já vem com o macOS (`import ldap`), e o SASL/Kerberos usa o
-Cyrus SASL (`/usr/lib/sasl2`) e o `GSS.framework` do sistema, então não há dependências externas. As configurações ficam em `~/Library/Application Support/LDAPStudio/connections.json`.
+Cyrus SASL (`/usr/lib/sasl2`) e o `GSS.framework` do sistema. No macOS não há dependências externas
+no binário: o pacote `swift-crypto` é declarado só para Linux/Windows (o SwiftPM o baixa ao resolver
+o pacote, mas ele não é compilado nem ligado no Mac). O app (`LDAPStudio`) só existe no macOS; o
+`LDAPKit` roda também no Linux (com `libldap-dev` e `libsasl2-dev`); no Windows, por enquanto, só o
+`LDAPCore` — não há OpenLDAP para o Swift do Windows (MSVC), e a conexão lá vai usar a `wldap32`.
+O CI (`.github/workflows/ci.yml`) compila e testa nos três sistemas. As configurações ficam em `~/Library/Application Support/LDAPStudio/connections.json`.
 
 ## Compilar e executar
 
