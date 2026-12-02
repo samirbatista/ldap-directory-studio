@@ -34,7 +34,7 @@ public final class LDAPConnection: @unchecked Sendable {
 
     // MARK: - Execução na fila
 
-    private func run<T: Sendable>(_ body: @escaping @Sendable (OpaquePointer) throws -> T) async throws -> T {
+    func run<T: Sendable>(_ body: @escaping @Sendable (OpaquePointer) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { cont in
             queue.async { [self] in
                 guard let ld = self.ld else {
@@ -46,7 +46,7 @@ public final class LDAPConnection: @unchecked Sendable {
         }
     }
 
-    private static func error(_ ld: OpaquePointer?, _ rc: Int32) -> LDAPError {
+    static func error(_ ld: OpaquePointer?, _ rc: Int32) -> LDAPError {
         let msg = String(cString: ldap_err2string(rc))
         var diag: String?
         if let ld {
@@ -59,11 +59,16 @@ public final class LDAPConnection: @unchecked Sendable {
         return LDAPError(code: rc, message: msg, diagnostic: diag)
     }
 
-    private static func check(_ ld: OpaquePointer?, _ rc: Int32) throws {
+    static func check(_ ld: OpaquePointer?, _ rc: Int32) throws {
         if rc != LDAP_SUCCESS { throw error(ld, rc) }
     }
 
     public var isConnected: Bool { queue.sync { ld != nil } }
+
+    /// Senha usada nas próximas reconexões (ex.: depois de o usuário trocar a própria senha).
+    public func updateBindPassword(_ newPassword: String) {
+        queue.sync { password = newPassword }
+    }
 
     // MARK: - Conexão
 

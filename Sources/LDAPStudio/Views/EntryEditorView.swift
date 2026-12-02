@@ -221,6 +221,11 @@ struct EntryEditorView: View {
             .help(model.compareA.map { "A: \(model.label(for: $0))" } ?? "Marque esta entrada como A e compare com outra")
             if session.isActiveDirectory && ActiveDirectory.isAccount(entry) {
                 ADAccountMenu(session: session, entry: entry)
+            } else if session.supportsPasswordModify && BrowserSession.looksLikeAccount(entry) {
+                Button { session.requestPasswordChange(for: entry.dn) } label: {
+                    Label("Trocar senha…", systemImage: "key.horizontal")
+                }
+                .help("Trocar a senha pela operação Password Modify do servidor")
             }
             Button { addingAttribute = true } label: { Label("Novo atributo", systemImage: "plus") }
                 .help("Adicionar atributo")

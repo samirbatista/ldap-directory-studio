@@ -111,6 +111,9 @@ struct SessionDetailView: View {
                 .disabled(session.state != .connected)
             }
         }
+        .sheet(item: $session.passwordChange) { req in
+            ChangePasswordSheet(session: session, request: req)
+        }
         .alert("Erro LDAP", isPresented: Binding(get: { session.errorMessage != nil },
                                                   set: { if !$0 { session.errorMessage = nil } })) {
             Button("OK", role: .cancel) {}

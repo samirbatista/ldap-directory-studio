@@ -89,6 +89,8 @@ final class BrowserSession: Identifiable {
     var authenticatedDN: String?
     /// Conta do AD cuja senha está sendo redefinida (abre a folha).
     var adPasswordDN: String?
+    /// Troca de senha por Password Modify em andamento (abre a folha).
+    var passwordChange: PasswordChangeRequest?
     var schema = LDAPSchema()
     var roots: [TreeNode] = []
     private var index: [String: TreeNode] = [:]
@@ -131,7 +133,7 @@ final class BrowserSession: Identifiable {
         var id: Int { result.index }
     }
 
-    private let password: String
+    private(set) var password: String
 
     init(config: LDAPConnectionConfig, password: String, libraryFile: LibraryFile? = nil) {
         self.config = config
@@ -369,6 +371,12 @@ final class BrowserSession: Identifiable {
             report(error)
             return false
         }
+    }
+
+    /// A conexão passa a usar outra senha (ex.: depois de o usuário trocar a própria).
+    func replaceBindPassword(_ newPassword: String) {
+        password = newPassword
+        connection.updateBindPassword(newPassword)
     }
 
     func countChildren(_ dn: String) async -> Int {

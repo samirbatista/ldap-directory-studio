@@ -17,6 +17,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **Editor de entrada** | Tabela atributo/valor com objectClass → RDN → MUST → MAY → operacionais; editar, adicionar e excluir valores; novo atributo com sugestões do schema; valores binários (hex dump, importar/exportar arquivo, prévia de `jpegPhoto`); editor de `userPassword` com hash SSHA/SHA/SSHA-256/SSHA-512; ver como LDIF |
 | **Operações** | Nova entrada (modelos + escolha de object classes + formulário gerado a partir dos atributos obrigatórios), renomear/mover (modrdn), excluir (inclusive subárvore recursiva), **arrastar e soltar** para mover ou copiar (também entre conexões) e recortar/copiar/colar entradas |
 | **Busca** | Base, filtro, escopo, atributos, limite; filtros prontos; histórico (guardado entre sessões); **buscas salvas** com nome; resultados em tabela com detalhes; "Mostrar na árvore"; exportar LDIF/CSV |
+| **Troca de senha** | Operação Password Modify (RFC 3062) com o controle de política de senha: trocar a própria senha (com a senha atual, atualizando a conexão e o Keychain), redefinir a de outra conta ou deixar o servidor gerar uma; recusas da política explicadas (curta, repetida, fraca…) |
 | **Operações em lote** | Sobre os resultados de uma busca (todos ou os selecionados): substituir, adicionar ou remover valores com marcadores por entrada (`{uid}`, `{rdn}`, `{dn}`), com prévia em LDIF, ou excluir as entradas (opcionalmente com as subárvores); progresso, interrupção e relatório de erros |
 | **Comparar entradas** | Marque uma entrada como A e compare com outra, inclusive de outra conexão; diferenças por atributo e valor, filtros (só diferenças, ignorar maiúsculas, operacionais) e cópia de atributos A→B ou B→A com prévia em LDIF |
 | **Favoritos** | Marque entradas com a estrela (⌘D) ou pelo menu da árvore; ficam no topo da árvore, por conexão, e acompanham renomeações/movimentações feitas no app |
@@ -160,6 +161,30 @@ perdidas) e continuam editáveis pelo LDIF. O formato `ACIItem` do ApacheDS não
   entrada pelo app atualiza os favoritos e as bases de busca da subárvore.
 
 ![Favoritos e buscas salvas](docs/screenshot-favoritos.jpg)
+
+## Troca de senha (Password Modify)
+
+Em servidores que anunciam a operação estendida **Password Modify (RFC 3062)** no Root DSE
+(OpenLDAP, 389-DS e outros), o app troca senhas pelo próprio servidor em vez de gravar o
+`userPassword` direto. Assim o servidor aplica o hash configurado e a **política de senha**
+(ppolicy).
+
+- **Trocar senha da entrada…** (botão com a chave no editor de contas ou menu LDAP): um
+  administrador redefine a senha de outra conta, sem precisar da senha atual.
+- **Trocar minha senha…** (menu LDAP): troca a senha da identidade conectada, pedindo a senha atual.
+  Depois disso a conexão passa a usar a nova senha e, se a conexão guarda a senha, o Keychain
+  também é atualizado (opção ligada por padrão).
+- **Senha gerada pelo servidor:** deixe a nova senha em branco com "Deixar o servidor gerar a nova
+  senha"; o app mostra a senha gerada (oculta até clicar em Mostrar) com botão para copiar.
+- **Política de senha:** o app envia o controle de política de senha (1.3.6.1.4.1.42.2.27.8.5.1) e
+  traduz a resposta: senha curta demais, já usada recentemente, sem qualidade suficiente, trocada há
+  pouco tempo, senha atual obrigatória, conta bloqueada… Também mostra avisos de expiração e de
+  logins de cortesia restantes. Senha atual errada e falta de permissão vêm explicadas.
+- A folha avisa quando a conexão não é cifrada (a senha iria em texto claro).
+- No Active Directory, que não implementa a RFC 3062, "Trocar senha da entrada" abre a redefinição
+  própria do AD (`unicodePwd`).
+
+![Trocar minha senha](docs/screenshot-senha.jpg)
 
 ## Operações em lote
 
@@ -325,6 +350,9 @@ Testes de integração contra um OpenLDAP em Docker:
 docker run -d --name ldap-teste -p 3389:389 -e LDAP_DOMAIN=example.org -e LDAP_ADMIN_PASSWORD=admin osixia/openldap:1.5.0
 LDAP_IT=1 ./scripts/test.sh
 ```
+
+O teste de troca de senha liga o overlay `ppolicy` nesse servidor (pelo `cn=admin,cn=config`, sem
+política padrão: só a conta de teste, que aponta para a política criada pelo teste, é afetada).
 
 Testes SASL/Kerberos (OpenLDAP + KDC MIT, realm `EXAMPLE.ORG`, num container):
 

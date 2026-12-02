@@ -96,6 +96,13 @@ struct AppCommands: Commands {
             .keyboardShortcut("k")
             .disabled(session?.selectedDN == nil || model.compareA == nil)
 
+            Button("Trocar senha da entrada…") { session?.requestPasswordChange(for: session?.currentEntry?.dn) }
+                .disabled(session.map { s in
+                    guard let e = s.currentEntry, !e.dn.isEmpty else { return true }
+                    return !(s.supportsPasswordModify || (s.isActiveDirectory && ActiveDirectory.isAccount(e)))
+                } ?? true)
+            Button("Trocar minha senha…") { session?.requestPasswordChange(for: nil) }
+                .disabled(session?.canChangeOwnPassword != true)
             if let s = session, s.isActiveDirectory {
                 Menu("Conta do Active Directory") {
                     if let e = s.currentEntry, ActiveDirectory.isAccount(e) {

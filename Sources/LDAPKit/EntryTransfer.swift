@@ -20,7 +20,7 @@ public enum EntryTransfer {
         }
     }
 
-    static func norm(_ dn: String) -> String { DN.components(dn).map { $0.lowercased() }.joined(separator: ",") }
+    public static func norm(_ dn: String) -> String { DN.components(dn).map { $0.lowercased() }.joined(separator: ",") }
 
     /// Verifica se `source` pode ir para debaixo de `targetParent`.
     public static func validate(source: String, targetParent: String, mode: Mode, sameConnection: Bool,
