@@ -116,6 +116,20 @@ struct ConnectionEditor: View {
                     TextField("Limite de resultados (0 = sem limite)", value: $config.sizeLimit, format: .number.grouping(.never))
                     TextField("Tamanho da página (0 = sem paginação)", value: $config.pageSize, format: .number.grouping(.never))
                 }
+                Section("Referrals") {
+                    Picker("Ao encontrar referrals", selection: $config.referralHandling) {
+                        ForEach(ReferralHandling.allCases) { Text($0.label).tag($0) }
+                    }
+                    if config.referralHandling == .follow {
+                        Text("As buscas continuam nos servidores indicados, com as mesmas credenciais desta conexão (até 3 saltos). Use só com servidores confiáveis.")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    Toggle("Mostrar objetos de referral como entradas (ManageDsaIT)", isOn: $config.manageDsaIT)
+                    if config.manageDsaIT {
+                        Text("Os objetos de referral aparecem na árvore como entradas comuns, para ver e editar o atributo ref; o servidor não desvia mais as operações.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             .formStyle(.grouped)
 

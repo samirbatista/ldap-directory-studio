@@ -144,6 +144,12 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
     /// Modo escolhido explicitamente (nil = derivado de trustAllCertificates/serverCAPEM).
     public var serverTrust: ServerTrustMode?
 
+    // Referrals
+    /// O que fazer com referrals (continuações de busca e respostas "Referral").
+    public var referralHandling: ReferralHandling = .manual
+    /// Enviar o controle ManageDsaIT: objetos de referral aparecem e são editados como entradas comuns.
+    public var manageDsaIT: Bool = false
+
     public init(
         id: UUID = UUID(), name: String = "Nova conexão", host: String = "localhost", port: Int = 389,
         encryption: LDAPEncryption = .none, trustAllCertificates: Bool = false,
@@ -200,6 +206,8 @@ public struct LDAPConnectionConfig: Codable, Hashable, Identifiable, Sendable {
         serverCAPEM = try c.decodeIfPresent(String.self, forKey: .serverCAPEM) ?? ""
         serverCAOnly = try c.decodeIfPresent(Bool.self, forKey: .serverCAOnly) ?? false
         serverTrust = try c.decodeIfPresent(ServerTrustMode.self, forKey: .serverTrust)
+        referralHandling = try c.decodeIfPresent(ReferralHandling.self, forKey: .referralHandling) ?? .manual
+        manageDsaIT = try c.decodeIfPresent(Bool.self, forKey: .manageDsaIT) ?? false
     }
 
     public var url: String {
@@ -309,7 +317,16 @@ public struct LDAPEntry: Hashable, Sendable, Identifiable {
 public struct LDAPSearchResult: Sendable {
     public var entries: [LDAPEntry]
     public var truncated: Bool
+    /// Continuações de busca (search references): partes da árvore em outros servidores.
     public var referrals: [String]
+    /// A busca inteira foi desviada (resultado 10, Referral): a base está em outro servidor.
+    public var referral: [String] = []
+    /// Resultados obtidos seguindo referrals automaticamente.
+    public var followed: [FollowedReferral] = []
+
+    public init(entries: [LDAPEntry], truncated: Bool, referrals: [String], referral: [String] = []) {
+        self.entries = entries; self.truncated = truncated; self.referrals = referrals; self.referral = referral
+    }
 }
 
 /// Controle LDAP enviado com a requisição (RFC 4511 §4.1.11).

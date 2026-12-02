@@ -17,6 +17,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **Editor de entrada** | Tabela atributo/valor com objectClass → RDN → MUST → MAY → operacionais; editar, adicionar e excluir valores; novo atributo com sugestões do schema; valores binários (hex dump, importar/exportar arquivo, prévia de `jpegPhoto`); editor de `userPassword` com hash SSHA/SHA/SSHA-256/SSHA-512; ver como LDIF |
 | **Operações** | Nova entrada (modelos + escolha de object classes + formulário gerado a partir dos atributos obrigatórios), renomear/mover (modrdn), excluir (inclusive subárvore recursiva), **arrastar e soltar** para mover ou copiar (também entre conexões) e recortar/copiar/colar entradas |
 | **Busca** | Base, filtro, escopo, atributos, limite; filtros prontos; histórico (guardado entre sessões); **buscas salvas** com nome; resultados em tabela com detalhes; "Mostrar na árvore"; exportar LDIF/CSV |
+| **Referrals** | Continuações de busca e respostas Referral mostradas na árvore, na entrada e na busca; seguir manual ou automaticamente (mesmas credenciais, até 3 saltos), abrir o servidor de destino; ManageDsaIT para ver e editar objetos de referral |
 | **Importar e exportar conexões** | Arquivo próprio (.json, sem senhas) e o `connections.xml` do Apache Directory Studio, nos dois sentidos; importação com prévia, aviso do que não se converte e detecção de conexões já existentes |
 | **Troca de senha** | Operação Password Modify (RFC 3062) com o controle de política de senha: trocar a própria senha (com a senha atual, atualizando a conexão e o Keychain), redefinir a de outra conta ou deixar o servidor gerar uma; recusas da política explicadas (curta, repetida, fraca…) |
 | **Operações em lote** | Sobre os resultados de uma busca (todos ou os selecionados): substituir, adicionar ou remover valores com marcadores por entrada (`{uid}`, `{rdn}`, `{dn}`), com prévia em LDIF, ou excluir as entradas (opcionalmente com as subárvores); progresso, interrupção e relatório de erros |
@@ -162,6 +163,33 @@ perdidas) e continuam editáveis pelo LDIF. O formato `ACIItem` do ApacheDS não
   entrada pelo app atualiza os favoritos e as bases de busca da subárvore.
 
 ![Favoritos e buscas salvas](docs/screenshot-favoritos.jpg)
+
+## Referrals
+
+Quando parte da árvore fica em outro servidor, o servidor responde com *referrals* (URLs LDAP).
+Em cada conexão, **Referrals** define o que o app faz: *Mostrar e seguir manualmente* (padrão),
+*Seguir automaticamente* ou *Ignorar*.
+
+- **Árvore:** a continuação aparece como um nó próprio (ex.: `ou=remoto → 127.0.0.1:3390`). Ao
+  selecioná-lo, ou qualquer DN abaixo dele, o editor mostra que a entrada está em outro servidor,
+  com a URL e os botões **Abrir no servidor de destino** e **Ler a entrada de lá** (somente
+  leitura, com uma faixa indicando a origem). O menu de contexto do nó também abre o destino.
+- **Busca:** o total ganha um botão **N referral(s)**. Na lista dá para seguir todos ali mesmo (a
+  busca é repetida em cada servidor, com a base, o escopo e o filtro da URL) ou abrir cada um. Os
+  resultados de outros servidores entram na tabela marcados com o servidor; um duplo clique abre a
+  entrada lá. No modo automático isso acontece a cada busca.
+- **Abrir no servidor de destino:** usa uma conexão salva para o mesmo host e porta (e mostra a
+  entrada assim que conectar) ou prepara uma nova conexão, copiada da atual, para você revisar e
+  informar a senha antes de salvar.
+- **Seguir** usa as credenciais desta conexão nos servidores indicados, até 3 saltos, sem repetir
+  URLs. Use o modo automático só com servidores confiáveis.
+- **ManageDsaIT:** com a opção ligada, o app envia o controle ManageDsaIT em todas as operações e
+  os objetos de referral aparecem como entradas comuns (`objectClass: referral`), para ver e editar
+  o atributo `ref`.
+
+![Referral na árvore](docs/screenshot-referral.jpg)
+
+![Resultados seguindo um referral](docs/screenshot-referral-busca.jpg)
 
 ## Importar e exportar conexões
 
@@ -408,6 +436,12 @@ Testes de Active Directory (Samba AD DC num container, domínio `AD.EXAMPLE.TEST
 ```bash
 ./scripts/test-server-ad.sh
 LDAP_AD_IT=1 ./scripts/test.sh --filter ActiveDirectory
+```
+
+Testes de referrals (precisam dos dois OpenLDAP, o de 3389 e o do script SASL em 3390):
+
+```bash
+LDAP_REF_IT=1 ./scripts/test.sh --filter Referral
 ```
 
 Para GSSAPI o teste usa o IP da rede local, e não `localhost`/`127.0.0.1`: o macOS trata endereços

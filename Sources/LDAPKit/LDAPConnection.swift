@@ -368,6 +368,7 @@ public final class LDAPConnection: @unchecked Sendable {
         attributes: [String] = ["*"], sizeLimit: Int? = nil, paged: Bool = true,
         controls: [RequestControl] = []
     ) async throws -> LDAPSearchResult {
+        let controls = controls + operationControls
         let limit = sizeLimit ?? config.sizeLimit
         let pageSize = (paged && supportsPaging && config.pageSize > 0) ? config.pageSize : 0
         let timeout = config.timeoutSeconds
@@ -399,6 +400,7 @@ public final class LDAPConnection: @unchecked Sendable {
         let attrs = CStringArray(attributes)
         var entries: [LDAPEntry] = []
         var referrals: [String] = []
+        var referral: [String] = []
         var truncated = false
         var cookie: UnsafeMutablePointer<berval>? = nil
         defer { if cookie != nil { ber_bvfree(cookie) } }
@@ -429,6 +431,17 @@ public final class LDAPConnection: @unchecked Sendable {
             }
             if rc == LDAP_SIZELIMIT_EXCEEDED { truncated = true }
             guard let res else { break }
+            if rc == LDAP_REFERRAL {
+                // A base está em outro servidor: as URLs vêm no resultado.
+                var code: Int32 = 0
+                var refs: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>? = nil
+                if ldap_parse_result(ld, res, &code, nil, nil, &refs, nil, 0) == LDAP_SUCCESS, let refs {
+                    var i = 0
+                    while let r = refs[i] { referral.append(String(cString: r)); i += 1 }
+                    ber_memvfree(UnsafeMutablePointer<UnsafeMutableRawPointer?>(OpaquePointer(refs)))
+                }
+                break
+            }
 
             entries.append(contentsOf: parseEntries(ld, res))
             referrals.append(contentsOf: parseReferences(ld, res))
@@ -471,7 +484,7 @@ public final class LDAPConnection: @unchecked Sendable {
             }
         } while cookie != nil
 
-        return LDAPSearchResult(entries: entries, truncated: truncated, referrals: referrals)
+        return LDAPSearchResult(entries: entries, truncated: truncated, referrals: referrals, referral: referral)
     }
 
     /// Cria os controles LDAP (o chamador libera com ldap_control_free).
@@ -608,23 +621,41 @@ public final class LDAPConnection: @unchecked Sendable {
 
     // MARK: - Escrita
 
+    /// Controles enviados em toda operação (ex.: ManageDsaIT quando configurado).
+    var operationControls: [RequestControl] {
+        config.manageDsaIT ? [RequestControl(oid: Referrals.manageDsaITControl)] : []
+    }
+
+    /// Cria a lista `LDAPControl **` (ou nil, se vazia) para a chamada e libera depois.
+    static func withControls<T>(_ ld: OpaquePointer, _ controls: [RequestControl],
+                                _ body: (UnsafeMutablePointer<UnsafeMutablePointer<LDAPControl>?>?) throws -> T) throws -> T {
+        if controls.isEmpty { return try body(nil) }
+        let ctrls = try makeControls(ld, controls)
+        defer { ctrls.forEach { ldap_control_free($0) } }
+        var list = ctrls + [nil]
+        return try list.withUnsafeMutableBufferPointer { try body($0.baseAddress) }
+    }
+
     public func add(dn: String, attributes: [LDAPAttribute]) async throws {
         let mods = attributes.map { LDAPModification(.add, $0.name, $0.values) }
+        let ops = operationControls
         try await run { ld in
             let m = CModArray(mods)
-            try Self.check(ld, ldap_add_ext_s(ld, dn, m.pointer, nil, nil))
+            try Self.withControls(ld, ops) { try Self.check(ld, ldap_add_ext_s(ld, dn, m.pointer, $0, nil)) }
         }
     }
 
     public func modify(dn: String, modifications: [LDAPModification]) async throws {
         guard !modifications.isEmpty else { return }
+        let ops = operationControls
         try await run { ld in
             let m = CModArray(modifications)
-            try Self.check(ld, ldap_modify_ext_s(ld, dn, m.pointer, nil, nil))
+            try Self.withControls(ld, ops) { try Self.check(ld, ldap_modify_ext_s(ld, dn, m.pointer, $0, nil)) }
         }
     }
 
     public func delete(dn: String, controls: [RequestControl] = []) async throws {
+        let controls = controls + operationControls
         try await run { ld in
             let ctrls = try Self.makeControls(ld, controls)
             defer { ctrls.forEach { ldap_control_free($0) } }
@@ -648,8 +679,9 @@ public final class LDAPConnection: @unchecked Sendable {
     }
 
     public func rename(dn: String, newRDN: String, newParent: String?, deleteOldRDN: Bool) async throws {
+        let ops = operationControls
         try await run { ld in
-            try Self.check(ld, ldap_rename_s(ld, dn, newRDN, newParent, deleteOldRDN ? 1 : 0, nil, nil))
+            try Self.withControls(ld, ops) { try Self.check(ld, ldap_rename_s(ld, dn, newRDN, newParent, deleteOldRDN ? 1 : 0, $0, nil)) }
         }
     }
 }

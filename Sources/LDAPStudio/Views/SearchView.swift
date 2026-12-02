@@ -4,11 +4,25 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SearchView: View {
+    @Environment(AppModel.self) private var model
     @Bindable var session: BrowserSession
     @ViewState private var askingName = false
     @ViewState private var newName = ""
     @ViewState private var selection = Set<LDAPEntry.ID>()
     @ViewState private var batch = false
+
+    /// Linha da tabela: resultado desta conexão ou de um servidor seguido por referral.
+    struct SearchRow: Identifiable {
+        let entry: LDAPEntry
+        let server: String?
+        var id: String { server.map { "\($0)|\(entry.dn)" } ?? entry.dn }
+    }
+
+    private var remoteRows: [SearchRow] {
+        session.searchFollowed.flatMap { f in f.entries.map { SearchRow(entry: $0, server: f.server) } }
+    }
+
+    private var rows: [SearchRow] { session.searchResults.map { SearchRow(entry: $0, server: nil) } + remoteRows }
 
     private var columns: [String] {
         session.searchParams.attributes
@@ -26,9 +40,12 @@ struct SearchView: View {
             }
             .frame(minHeight: 260, maxHeight: .infinity, alignment: .top)
 
-            if selection.count == 1, let dn = selection.first, let e = session.searchResults.first(where: { $0.dn == dn }) {
-                SearchResultDetail(entry: e) { Task { await session.reveal(dn) } }
-                    .frame(minHeight: 150, idealHeight: 220)
+            if selection.count == 1, let id = selection.first, let r = rows.first(where: { $0.id == id }) {
+                SearchResultDetail(entry: r.entry) {
+                    if let server = r.server { model.openReferral("\(server)/\(r.entry.dn)", from: session) }
+                    else { Task { await session.reveal(id) } }
+                }
+                .frame(minHeight: 150, idealHeight: 220)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -125,8 +142,11 @@ struct SearchView: View {
                 .keyboardShortcut(.return, modifiers: [.command])
                 .disabled(session.searchRunning)
                 if session.searchRunning { ProgressView().controlSize(.small) }
-                if !session.searchResults.isEmpty || session.searchTruncated {
-                    Text("\(session.searchResults.count) resultado(s)\(session.searchTruncated ? " — limite" : "") · \(String(format: "%.2f", session.searchDuration)) s")
+                if !session.searchReferrals.isEmpty {
+                    SearchReferralsButton(session: session)
+                }
+                if !session.searchResults.isEmpty || session.searchTruncated || !remoteRows.isEmpty {
+                    Text("\(session.searchResults.count) resultado(s)\(remoteRows.isEmpty ? "" : " + \(remoteRows.count) via referral")\(session.searchTruncated ? " — limite" : "") · \(String(format: "%.2f", session.searchDuration)) s")
                         .foregroundStyle(session.searchTruncated ? .orange : .secondary)
                         .font(.callout)
                         .lineLimit(1)
@@ -181,24 +201,38 @@ struct SearchView: View {
 
     @ViewBuilder
     private var results: some View {
-        if session.searchResults.isEmpty {
+        if session.searchResults.isEmpty && remoteRows.isEmpty {
             ContentUnavailableView("Sem resultados", systemImage: "magnifyingglass",
-                                   description: Text("Defina base, filtro e escopo e clique em Buscar (⌘↩)."))
+                                   description: Text(session.searchReferrals.isEmpty
+                                                     ? "Defina base, filtro e escopo e clique em Buscar (⌘↩)."
+                                                     : "Nada neste servidor, mas a busca indicou referrals para outros servidores (botão ao lado do total)."))
         } else {
-            Table(session.searchResults, selection: $selection) {
-                TableColumn("DN") { (e: LDAPEntry) in
+            Table(rows, selection: $selection) {
+                TableColumn("DN") { (r: SearchRow) in
                     HStack {
-                        Image(systemName: EntryIcon.symbol(for: e.objectClasses)).foregroundStyle(.tint)
-                        Text(e.dn).lineLimit(1).truncationMode(.middle)
+                        Image(systemName: r.server == nil ? EntryIcon.symbol(for: r.entry.objectClasses) : "arrow.triangle.turn.up.right.diamond")
+                            .foregroundStyle(.tint)
+                        Text(r.entry.dn).lineLimit(1).truncationMode(.middle)
+                        if let server = r.server {
+                            Text(server).font(.caption).foregroundStyle(.secondary)
+                                .padding(.horizontal, 5).background(.quaternary.opacity(0.6), in: Capsule())
+                                .help("Resultado obtido seguindo um referral")
+                        }
                     }
                 }
                 .width(min: 200, ideal: 360)
-                TableColumn(columns.isEmpty ? "Resumo" : columns.joined(separator: " · ")) { (e: LDAPEntry) in
-                    Text(summary(e)).lineLimit(1).foregroundStyle(.secondary)
+                TableColumn(columns.isEmpty ? "Resumo" : columns.joined(separator: " · ")) { (r: SearchRow) in
+                    Text(summary(r.entry)).lineLimit(1).foregroundStyle(.secondary)
                 }
             }
-            .contextMenu(forSelectionType: LDAPEntry.ID.self) { ids in
-                if let dn = ids.first {
+            .contextMenu(forSelectionType: SearchRow.ID.self) { ids in
+                if let id = ids.first, let r = rows.first(where: { $0.id == id }), let server = r.server {
+                    Button("Abrir no servidor de destino") { model.openReferral("\(server)/\(r.entry.dn)", from: session) }
+                    Button("Copiar DN") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(r.entry.dn, forType: .string)
+                    }
+                } else if let dn = ids.first {
                     Button("Mostrar na árvore") { Task { await session.reveal(dn) } }
                     Button("Copiar DN") {
                         NSPasteboard.general.clearContents()
@@ -208,17 +242,21 @@ struct SearchView: View {
                     Divider()
                     CompareMenuItems(session: session, dn: dn)
                 }
-                if !ids.isEmpty {
+                let local = ids.filter { id in session.searchResults.contains { $0.dn == id } }
+                if !local.isEmpty {
                     Divider()
-                    Button(ids.count > 1 ? "Operação em lote nas \(ids.count) selecionadas…" : "Operação em lote…") {
-                        selection = ids; batch = true
+                    Button(local.count > 1 ? "Operação em lote nas \(local.count) selecionadas…" : "Operação em lote…") {
+                        selection = local; batch = true
                     }
                 }
             } primaryAction: { ids in
-                if let dn = ids.first { Task { await session.reveal(dn) } }
+                guard let id = ids.first, let r = rows.first(where: { $0.id == id }) else { return }
+                if let server = r.server { model.openReferral("\(server)/\(r.entry.dn)", from: session) }
+                else { Task { await session.reveal(id) } }
             }
         }
     }
+
 
     private func summary(_ e: LDAPEntry) -> String {
         if !columns.isEmpty {

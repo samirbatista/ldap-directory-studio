@@ -20,10 +20,14 @@ final class TreeNode: Identifiable {
     nonisolated var id: String { dn }
 
     let isIdentity: Bool
+    /// Continuação de busca (referral): a entrada está em outro servidor.
+    var referralURLs: [String] = []
+    var isReferral: Bool { !referralURLs.isEmpty }
 
     init(dn: String, label: String? = nil, objectClasses: [String] = [], hasChildren: Bool? = nil,
-         isRootDSE: Bool = false, isIdentity: Bool = false) {
+         isRootDSE: Bool = false, isIdentity: Bool = false, referralURLs: [String] = []) {
         self.isIdentity = isIdentity
+        self.referralURLs = referralURLs
         self.dn = dn
         self.label = label ?? DN.rdn(dn)
         self.objectClasses = objectClasses
@@ -31,7 +35,10 @@ final class TreeNode: Identifiable {
         self.isRootDSE = isRootDSE
     }
 
-    var symbol: String { isIdentity ? "person.crop.circle.badge.checkmark" : EntryIcon.symbol(for: objectClasses, isRootDSE: isRootDSE) }
+    var symbol: String {
+        if isReferral { return "arrow.triangle.turn.up.right.diamond" }
+        return isIdentity ? "person.crop.circle.badge.checkmark" : EntryIcon.symbol(for: objectClasses, isRootDSE: isRootDSE)
+    }
 }
 
 enum EntryIcon {
@@ -46,6 +53,7 @@ enum EntryIcon {
         if !oc.isDisjoint(with: ["organizationalrole", "simplesecurityobject"]) { return "person.badge.key" }
         if !oc.isDisjoint(with: ["container", "builtindomain"]) { return "shippingbox" }
         if !oc.isDisjoint(with: ["subschema", "subentry"]) { return "list.bullet.rectangle" }
+        if oc.contains("referral") { return "arrow.triangle.turn.up.right.diamond" }
         return "doc"
     }
 }
@@ -100,6 +108,15 @@ final class BrowserSession: Identifiable {
     }
     var currentEntry: LDAPEntry?
     var entryLoading = false
+    /// A entrada selecionada está em outro servidor (resposta Referral): URLs indicadas.
+    var currentReferral: [String] = []
+    /// Servidor de onde a entrada mostrada foi lida, quando veio seguindo um referral (somente leitura).
+    var currentEntryOrigin: String?
+    /// Referrals da última busca e resultados obtidos ao segui-los.
+    var searchReferrals: [String] = []
+    var searchFollowed: [FollowedReferral] = []
+    /// DN a mostrar assim que a conexão abrir (ex.: aberta a partir de um referral).
+    var pendingReveal: String?
     var showOperational = false
     var detailMode: DetailMode = .entry
 
@@ -212,6 +229,10 @@ final class BrowserSession: Identifiable {
                 await loadChildren(nodes[1])
             }
             await loadSchema()
+            if let dn = pendingReveal {
+                pendingReveal = nil
+                await reveal(dn)
+            }
         } catch {
             report(error)
         }
@@ -266,9 +287,25 @@ final class BrowserSession: Identifiable {
         defer { node.isLoading = false }
         do {
             let r = try await connection.children(of: node.dn)
-            let kids = r.entries.map { e in
+            var kids = r.entries.map { e in
                 TreeNode(dn: e.dn, objectClasses: e.objectClasses, hasChildren: Self.hasSubordinates(e))
-            }.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+            }
+            if config.referralHandling != .ignore {
+                // Continuações (ex.: ldap://outro/ou=x,dc=y??base): entradas que estão em outro servidor.
+                var byDN: [String: [String]] = [:], order: [String] = []
+                for ref in r.referrals {
+                    guard let u = LDAPURL(ref) else { continue }
+                    let dn = u.dn ?? ref
+                    if byDN[dn.lowercased()] == nil { order.append(dn) }
+                    byDN[dn.lowercased(), default: []].append(ref)
+                }
+                for dn in order where !kids.contains(where: { $0.dn.lowercased() == dn.lowercased() }) {
+                    let urls = byDN[dn.lowercased()]!
+                    let target = LDAPURL(urls[0]).map { "\($0.host):\($0.port)" } ?? ""
+                    kids.append(TreeNode(dn: dn, label: "\(DN.rdn(dn)) → \(target)", hasChildren: false, referralURLs: urls))
+                }
+            }
+            kids.sort { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
             // Preserva nós já expandidos ao atualizar.
             let old = Dictionary((node.children ?? []).map { ($0.dn.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
             node.children = kids.map { k in
@@ -329,11 +366,39 @@ final class BrowserSession: Identifiable {
         entryLoading = true
         defer { entryLoading = false }
         do {
-            let e = try await connection.entry(dn, attributes: ["*", "+"])
-            if selectedDN == dn { currentEntry = e }
+            let r = try await connection.search(base: dn, scope: .base, filter: "(objectClass=*)", attributes: ["*", "+"],
+                                                sizeLimit: 1, paged: false)
+            guard selectedDN == dn else { return }
+            currentReferral = config.referralHandling == .ignore ? [] : r.referral
+            currentEntryOrigin = nil
+            currentEntry = r.entries.first
+            if currentEntry == nil, !r.referral.isEmpty, config.referralHandling == .follow {
+                await followCurrentReferral()
+            }
+        } catch let e as LDAPError where e.code == 32 {   // noSuchObject
+            currentEntry = nil
+            currentReferral = []
         } catch {
             currentEntry = nil
+            currentReferral = []
             report(error)
+        }
+    }
+
+    /// Lê a entrada selecionada no servidor indicado pelo referral (mostrada só para leitura).
+    func followCurrentReferral() async {
+        guard let dn = selectedDN, !currentReferral.isEmpty else { return }
+        entryLoading = true
+        defer { entryLoading = false }
+        let f = await Referrals.follow(currentReferral, base: dn, scope: .base, filter: "(objectClass=*)",
+                                       attributes: ["*", "+"], sizeLimit: 1, from: config, password: password)
+        guard selectedDN == dn else { return }
+        if let hit = f.first(where: { !$0.entries.isEmpty }) {
+            currentEntry = hit.entries[0]
+            currentEntryOrigin = hit.server
+            addLog(.info, "Referral seguido: \(dn) lida de \(hit.server)")
+        } else if let err = f.first(where: { $0.error != nil })?.error {
+            report(LDAPError(code: 10, message: "Não foi possível seguir o referral", diagnostic: err))
         }
     }
 
@@ -438,6 +503,11 @@ final class BrowserSession: Identifiable {
                                                 attributes: attrs.isEmpty ? ["*"] : attrs, sizeLimit: p.sizeLimit)
             searchResults = r.entries
             searchTruncated = r.truncated
+            searchReferrals = config.referralHandling == .ignore ? [] : r.referrals + r.referral
+            searchFollowed = []
+            if config.referralHandling == .follow && !searchReferrals.isEmpty {
+                await followSearchReferrals(searchReferrals)
+            }
             searchDuration = Date().timeIntervalSince(start)
             updateLibrary { lib in
                 lib.recordHistory(p)
@@ -446,7 +516,25 @@ final class BrowserSession: Identifiable {
             addLog(.search, "base: \(p.base)\nescopo: \(p.scope.label)\nfiltro: \(p.filter)\natributos: \(p.attributes)\n# \(r.entries.count) resultado(s)\(r.truncated ? " (truncado)" : "") em \(String(format: "%.2f", searchDuration))s")
         } catch {
             searchResults = []
+            searchReferrals = []
+            searchFollowed = []
             report(error)
+        }
+    }
+
+    /// Segue referrals da última busca (com os mesmos parâmetros) e junta os resultados.
+    func followSearchReferrals(_ urls: [String]) async {
+        let p = searchParams
+        let attrs = p.attributes.split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
+        let pending = urls.filter { u in !searchFollowed.contains { $0.url == u } }
+        guard !pending.isEmpty else { return }
+        let f = await Referrals.follow(pending, base: p.base, scope: p.scope, filter: p.filter,
+                                       attributes: attrs.isEmpty ? ["*"] : attrs, sizeLimit: p.sizeLimit,
+                                       from: config, password: password)
+        searchFollowed += f
+        for x in f {
+            addLog(x.error == nil ? .search : .error,
+                   "Referral \(x.url): " + (x.error ?? "\(x.entries.count) resultado(s) em \(x.server)"))
         }
     }
 

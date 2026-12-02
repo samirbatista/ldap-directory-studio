@@ -3,6 +3,7 @@ import LDAPKit
 import SwiftUI
 
 struct DITTreeView: View {
+    @Environment(AppModel.self) private var model
     @Bindable var session: BrowserSession
     @ViewState private var newEntryParent: String? = nil
     @ViewState private var renameDN: String? = nil
@@ -145,6 +146,16 @@ struct DITTreeView: View {
 
     @ViewBuilder
     private func contextMenu(_ dn: String) -> some View {
+        if let node = session.node(for: dn), node.isReferral {
+            ForEach(node.referralURLs, id: \.self) { url in
+                Button("Abrir no servidor de destino: \(LDAPURL(url)?.serverURL ?? url)") { model.openReferral(url, from: session) }
+            }
+            Button("Copiar URL do referral") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(node.referralURLs.joined(separator: "\n"), forType: .string)
+            }
+            Divider()
+        }
         let isDSE = dn.isEmpty
         Button("Nova entrada filha…") { newEntryParent = dn }.disabled(isDSE)
         Button("Atualizar") {

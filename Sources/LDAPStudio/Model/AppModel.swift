@@ -27,6 +27,8 @@ final class AppModel {
     /// Importação e exportação de conexões.
     var connectionImport: ConnectionImportRequest?
     var exportingConnections = false
+    /// DN a mostrar quando a conexão abrir (aberta a partir de um referral).
+    var pendingReveals: [UUID: String] = [:]
 
     /// Cola a entrada da área de transferência como filha de `parent`.
     func paste(into session: BrowserSession, parent: String) {
@@ -44,6 +46,31 @@ final class AppModel {
 
     var selectedSession: BrowserSession? {
         selectedConnectionID.flatMap { sessions[$0] }
+    }
+
+    /// Abre o servidor indicado por um referral: usa uma conexão salva para o mesmo host e porta ou
+    /// prepara uma nova (copiada da atual) para o usuário revisar antes de salvar.
+    func openReferral(_ text: String, from session: BrowserSession) {
+        guard let url = LDAPURL(text) else {
+            session.report(LDAPError(code: 10, message: "URL de referral inválida", diagnostic: text))
+            return
+        }
+        let dn = url.dn ?? ""
+        if let existing = store.connections.first(where: { url.matches($0) }) {
+            selectedConnectionID = existing.id
+            if let s = sessions[existing.id], s.state == .connected {
+                if !dn.isEmpty { Task { await s.reveal(dn) } }
+            } else {
+                if !dn.isEmpty { pendingReveals[existing.id] = dn }
+                connect(existing)
+            }
+        } else {
+            // Um duplo clique pode chamar isto mais de uma vez: não abre outro editor por cima.
+            guard editing == nil else { return }
+            let c = Referrals.targetConfig(for: url, from: session.config)
+            if !dn.isEmpty { pendingReveals[c.id] = dn }
+            editing = c
+        }
     }
 
     func newConnection() {
@@ -76,6 +103,7 @@ final class AppModel {
     private func startSession(_ config: LDAPConnectionConfig, password: String) {
         if let s = sessions[config.id], s.state == .connected || s.state == .connecting { return }
         let session = BrowserSession(config: config, password: password, libraryFile: library)
+        session.pendingReveal = pendingReveals.removeValue(forKey: config.id)
         sessions[config.id] = session
         selectedConnectionID = config.id
         Task { await session.connect() }

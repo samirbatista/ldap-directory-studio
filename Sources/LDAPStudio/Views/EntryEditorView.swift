@@ -34,6 +34,9 @@ struct EntryEditorView: View {
     @ViewState private var filter = ""
     @ViewState private var showLDIF = false
 
+    /// Entrada lida de outro servidor (referral): não dá para editar por esta conexão.
+    private var readOnly: Bool { session.currentEntryOrigin != nil }
+
     var body: some View {
         if let entry = session.currentEntry {
             VStack(spacing: 0) {
@@ -59,6 +62,8 @@ struct EntryEditorView: View {
             }
         } else if session.entryLoading {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !session.currentReferral.isEmpty {
+            ReferralEntryView(session: session)
         } else if session.selectedDN != nil {
             ContentUnavailableView("Entrada não encontrada", systemImage: "questionmark.folder")
         } else {
@@ -86,6 +91,7 @@ struct EntryEditorView: View {
                 if session.entryLoading { ProgressView().controlSize(.small) }
             }
             if session.isActiveDirectory { ADAccountBadges(entry: entry) }
+            if let origin = session.currentEntryOrigin { RemoteEntryBanner(session: session, server: origin) }
             HStack {
                 TextField("Filtrar atributos", text: $filter)
                     .textFieldStyle(.roundedBorder)
@@ -169,11 +175,12 @@ struct EntryEditorView: View {
         .contextMenu(forSelectionType: AttrRow.ID.self) { ids in
             menu(entry, data.filter { ids.contains($0.id) })
         } primaryAction: { ids in
-            if let r = data.first(where: { ids.contains($0.id) }), r.kind != .operational {
+            if !readOnly, let r = data.first(where: { ids.contains($0.id) }), r.kind != .operational {
                 editRequest = ValueEditRequest(attribute: r.attribute, original: r.value)
             }
         }
         .onDeleteCommand {
+            guard !readOnly else { return }
             Task { await deleteValues(entry, data.filter { selection.contains($0.id) }) }
         }
         .onChange(of: entry.dn) { _, _ in selection = [] }
@@ -183,9 +190,9 @@ struct EntryEditorView: View {
     private func menu(_ entry: LDAPEntry, _ rows: [AttrRow]) -> some View {
         if let r = rows.first {
             Button("Editar valor…") { editRequest = ValueEditRequest(attribute: r.attribute, original: r.value) }
-                .disabled(rows.count != 1 || r.kind == .operational)
+                .disabled(readOnly || rows.count != 1 || r.kind == .operational)
             Button("Novo valor para \(r.attribute)…") { editRequest = ValueEditRequest(attribute: r.attribute, original: nil) }
-                .disabled(r.kind == .operational || session.schema.attributeType(r.attribute)?.isSingleValue == true)
+                .disabled(readOnly || r.kind == .operational || session.schema.attributeType(r.attribute)?.isSingleValue == true)
             Divider()
             Button("Copiar valor") { copy(rows.map(\.display).joined(separator: "\n")) }
             Button("Copiar como LDIF") {
@@ -195,10 +202,10 @@ struct EntryEditorView: View {
             Button("Excluir \(rows.count == 1 ? "valor" : "\(rows.count) valores")", role: .destructive) {
                 Task { await deleteValues(entry, rows) }
             }
-            .disabled(rows.contains { $0.kind == .operational })
+            .disabled(readOnly || rows.contains { $0.kind == .operational })
         }
         Divider()
-        Button("Novo atributo…") { addingAttribute = true }
+        Button("Novo atributo…") { addingAttribute = true }.disabled(readOnly)
     }
 
     @ToolbarContentBuilder
@@ -229,19 +236,19 @@ struct EntryEditorView: View {
             }
             Button { addingAttribute = true } label: { Label("Novo atributo", systemImage: "plus") }
                 .help("Adicionar atributo")
-                .disabled(entry.dn.isEmpty)
+                .disabled(entry.dn.isEmpty || readOnly)
             Button {
                 if let id = selection.first, let r = rows(entry).first(where: { $0.id == id }) {
                     editRequest = ValueEditRequest(attribute: r.attribute, original: r.value)
                 }
             } label: { Label("Editar", systemImage: "pencil") }
                 .help("Editar valor selecionado")
-                .disabled(selection.count != 1)
+                .disabled(selection.count != 1 || readOnly)
             Button {
                 Task { await deleteValues(entry, rows(entry).filter { selection.contains($0.id) }) }
             } label: { Label("Excluir valor", systemImage: "minus") }
                 .help("Excluir valores selecionados (⌫)")
-                .disabled(selection.isEmpty)
+                .disabled(selection.isEmpty || readOnly)
             Button { showLDIF = true } label: { Label("LDIF", systemImage: "doc.plaintext") }
                 .help("Ver a entrada em LDIF")
         }
