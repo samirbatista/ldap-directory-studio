@@ -13,7 +13,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Modelo do app (definido quando a janela aparece); arquivos abertos antes disso esperam.
     @MainActor var model: AppModel? {
-        didSet { if let model { pending.forEach { ConnectionFiles.read($0, model: model) }; pending = [] } }
+        didSet {
+            guard let model else { return }
+            pending.forEach { ConnectionFiles.read($0, model: model) }
+            pending = []
+            model.updater.checkOnLaunch()
+        }
     }
     @MainActor private var pending: [URL] = []
 
@@ -36,6 +41,7 @@ struct LDAPStudioApp: App {
             ContentView()
                 .environment(model)
                 .frame(minWidth: 1000, minHeight: 600)
+                .updatePrompts(model.updater)
                 .onAppear { delegate.model = model }
         }
         .defaultSize(width: 1360, height: 840)
@@ -52,6 +58,10 @@ struct AppCommands: Commands {
     @FocusedValue(\.session) var session: BrowserSession?
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Verificar atualizações…") { model.updater.checkNow() }
+                .disabled(model.updater.isBusy && model.updater.showsProgress)
+        }
         CommandGroup(replacing: .newItem) {
             Button("Nova conexão…") { model.newConnection() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
@@ -174,6 +184,7 @@ extension FocusedValues {
 struct SettingsView: View {
     @AppStorage("defaultPasswordHash") private var defaultHash = PasswordHash.ssha.rawValue
     @AppStorage("showOperationalByDefault") private var showOperational = false
+    @AppStorage(Updater.autoCheckKey) private var checkUpdates = true
 
     var body: some View {
         Form {
@@ -181,8 +192,10 @@ struct SettingsView: View {
                 ForEach(PasswordHash.allCases) { Text($0.rawValue).tag($0.rawValue) }
             }
             Toggle("Mostrar atributos operacionais por padrão", isOn: $showOperational)
+            Toggle("Verificar atualizações ao abrir o app", isOn: $checkUpdates)
+                .help("Procura uma versão nova nas releases do GitHub, baixa o instalador e o abre para você atualizar.")
         }
         .padding(20)
-        .frame(width: 420)
+        .frame(width: 520)
     }
 }

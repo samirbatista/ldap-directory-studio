@@ -5,6 +5,8 @@ import Observation
 @Observable @MainActor
 final class AppModel {
     let store = ConnectionStore()
+    /// Atualização automática pelas releases do GitHub.
+    let updater = Updater()
     /// Favoritos, buscas salvas e histórico de todas as conexões.
     let library = LibraryFile(url: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("LDAPStudio/library.json"))

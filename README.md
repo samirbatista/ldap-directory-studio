@@ -21,6 +21,16 @@ na página da versão, em *Assets*, baixe o arquivo **`.dmg`**.
 Requisitos: macOS 14 (Sonoma) ou mais recente, Apple Silicon ou Intel. Para compilar a partir do
 código, veja [Compilar e executar](#compilar-e-executar).
 
+### Atualizações
+
+A partir da v0.1.3-beta, o app procura uma versão nova nas releases deste repositório sempre que é
+aberto. Quando encontra, baixa o `.dmg`, confere o SHA-256 publicado junto e abre o instalador: é só
+encerrar o app, arrastar o novo para **Aplicativos** e confirmar a substituição. O aviso oferece
+**Pular esta versão** (ela não volta a aparecer ao abrir) e **Depois**. Também dá para verificar em
+**LDAP Directory Studio ▸ Verificar atualizações…** e desligar a verificação automática em
+**Ajustes**. Quem está numa pré-release (beta) recebe as pré-releases; quem está numa versão final, só
+as versões finais. Builds de desenvolvimento não verificam ao abrir.
+
 ![Janela do DMG](docs/screenshot-dmg.jpg)
 
 ## Funcionalidades
@@ -523,7 +533,8 @@ As versões seguem `vMAIOR.MENOR.CORREÇÃO`, com sufixo para pré-releases (`v0
 ```
 
 O script confere se a `main` está limpa e igual à do GitHub, roda os testes, gera o app
-**universal** (Apple Silicon + Intel) com a versão no `Info.plist`, empacota em
+**universal** (Apple Silicon + Intel) com a versão e a tag no `Info.plist` (a tag é o que a
+atualização automática compara com as releases), empacota em
 `dist/` como **`.dmg`** (para instalar arrastando para Aplicativos) e `.zip`, cada um com `.sha256`
 (`scripts/package.sh`), cria a **tag anotada**, envia a tag e cria a **release** no GitHub com os
 arquivos anexados. Tags com sufixo (`-beta`, `-rc.1`) viram

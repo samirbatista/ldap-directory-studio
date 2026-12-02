@@ -7,6 +7,8 @@ CONFIG=${CONFIG:-release}
 APP="build/LDAP Directory Studio.app"
 VERSION=${VERSION:-0.1.0}            # CFBundleShortVersionString (só números: 0.1.0)
 BUILD_NUMBER=${BUILD_NUMBER:-$VERSION} # CFBundleVersion
+RELEASE_TAG=${RELEASE_TAG:-}           # tag da release (ex.: v0.1.2-beta); vazia em builds de desenvolvimento,
+                                       # que não verificam atualizações ao abrir
 # UNIVERSAL=1 gera um binário para Apple Silicon e Intel (arm64 + x86_64).
 ARCH_FLAGS=()
 [[ "${UNIVERSAL:-0}" == "1" ]] && ARCH_FLAGS=(--arch arm64 --arch x86_64)
@@ -31,6 +33,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
+  <key>LDAPStudioReleaseTag</key><string>${RELEASE_TAG}</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleDevelopmentRegion</key><string>pt-BR</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>

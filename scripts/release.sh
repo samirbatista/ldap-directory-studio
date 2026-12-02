@@ -27,7 +27,7 @@ if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then echo "A tag $TAG 
 # 3. Build universal com a versão no Info.plist (o bundle só aceita números: v0.1-beta -> 0.1.0)
 NUM=${TAG#v}; NUM=${NUM%%-*}
 [[ "$NUM" == *.*.* ]] || NUM="$NUM.0"
-UNIVERSAL=1 VERSION="$NUM" BUILD_NUMBER="$(git rev-list --count HEAD)" ./scripts/build-app.sh
+UNIVERSAL=1 RELEASE_TAG="$TAG" VERSION="$NUM" BUILD_NUMBER="$(git rev-list --count HEAD)" ./scripts/build-app.sh
 
 # 4. Pacotes (.dmg para instalar arrastando, .zip como alternativa) + checksums
 ./scripts/package.sh "$TAG"
