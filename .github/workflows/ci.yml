@@ -47,7 +47,10 @@ jobs:
         run: swift test
 
   windows:
-    runs-on: windows-latest
+    # windows-2022 (Visual Studio 2022): o windows-latest traz o VS 18 (MSVC 14.52), cuja STL exige
+    # Clang 22 — mais novo que o do Swift 6.2 (erro STL1000 ao compilar o BoringSSL do swift-crypto).
+    # Voltar ao windows-latest quando houver um Swift com Clang 22+.
+    runs-on: windows-2022
     timeout-minutes: 45
     steps:
       - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
