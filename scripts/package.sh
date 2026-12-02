@@ -11,12 +11,27 @@ NAME="LDAP-Directory-Studio-$TAG-macOS"
 mkdir -p dist
 rm -f "dist/$NAME.dmg" "dist/$NAME.dmg.sha256" "dist/$NAME.zip" "dist/$NAME.zip.sha256"
 
-# DMG: o app e um atalho para /Applications, para instalar arrastando.
+# DMG: o app, um atalho para /Applications e o fundo (Resources/dmg-background.tiff, 660x400 pt),
+# com a janela pronta (ícones de 128 pt nas posições do desenho do fundo; ver scripts/dmg-dsstore.py).
+VOL="LDAP Directory Studio"
 STAGE=$(mktemp -d)
-trap 'rm -rf "$STAGE"' EXIT
+RW="$STAGE.rw.dmg"
+trap 'hdiutil detach -quiet "/Volumes/$VOL" 2>/dev/null || true; rm -rf "$STAGE" "$RW"' EXIT
 ditto "$APP" "$STAGE/LDAP Directory Studio.app"
 ln -s /Applications "$STAGE/Aplicativos"
-hdiutil create -quiet -volname "LDAP Directory Studio" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "dist/$NAME.dmg"
+mkdir "$STAGE/.background"
+cp Resources/dmg-background.tiff "$STAGE/.background/background.tiff"
+
+hdiutil detach -quiet "/Volumes/$VOL" 2>/dev/null || true
+hdiutil create -quiet -volname "$VOL" -srcfolder "$STAGE" -fs HFS+ -format UDRW -ov "$RW"
+hdiutil attach -quiet -readwrite -noverify -noautoopen "$RW"
+
+# Layout da janela gravado direto no .DS_Store (sem automatizar o Finder).
+python3 scripts/dmg-dsstore.py "/Volumes/$VOL"
+rm -rf "/Volumes/$VOL/.fseventsd"
+sync
+hdiutil detach -quiet "/Volumes/$VOL"
+hdiutil convert -quiet "$RW" -format UDZO -imagekey zlib-level=9 -o "dist/$NAME.dmg"
 
 # ZIP
 ditto -c -k --keepParent "$APP" "dist/$NAME.zip"

@@ -61,9 +61,10 @@ struct WelcomeView: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Image(systemName: "point.3.connected.trianglepath.dotted")
-                .font(.system(size: 56))
-                .foregroundStyle(.tint)
+            // Ícone do app (Resources/AppIcon.icns); fora de um .app (swift run) cai no ícone genérico.
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 112, height: 112)
             Text("LDAP Directory Studio").font(.largeTitle.bold())
             Text("Navegador e editor de diretórios LDAP nativo para macOS.")
                 .foregroundStyle(.secondary)

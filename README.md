@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.png" width="128" alt="Ícone do LDAP Directory Studio"></p>
+
 # LDAP Directory Studio — cliente LDAP nativo para macOS
 
 Navegador e editor de diretórios LDAP escrito em **Swift + SwiftUI**, inspirado no fluxo de
@@ -18,6 +20,8 @@ na página da versão, em *Assets*, baixe o arquivo **`.dmg`**.
 
 Requisitos: macOS 14 (Sonoma) ou mais recente, Apple Silicon ou Intel. Para compilar a partir do
 código, veja [Compilar e executar](#compilar-e-executar).
+
+![Janela do DMG](docs/screenshot-dmg.jpg)
 
 ## Funcionalidades
 
@@ -526,6 +530,10 @@ arquivos anexados. Tags com sufixo (`-beta`, `-rc.1`) viram
 pré-release; `DRAFT=1 ./scripts/release.sh …` cria a release como rascunho para revisar antes.
 
 Precisa do [GitHub CLI](https://cli.github.com) autenticado (`gh auth login`).
+
+O ícone (`Resources/AppIcon.icns`) e o fundo do DMG (`Resources/dmg-background.tiff`) são desenhados
+por código em `scripts/art/` (`icon.swift` e `dmg-background.swift`); o layout da janela do DMG é
+gravado por `scripts/dmg-dsstore.py`, sem automatizar o Finder.
 
 ## Licença
 
