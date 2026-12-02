@@ -1,31 +1,49 @@
 // swift-tools-version:6.0
 import PackageDescription
 
-// LDAPKit é a parte portável (macOS, e em preparação Windows/Linux); o app LDAPStudio é SwiftUI
-// e só existe no macOS. O que depende do sistema fica em Sources/LDAPKit/Platform/.
+// Módulos:
+//   LDAPCore   lógica pura (LDIF, DN, schema, ACI, modelos…) — compila em qualquer sistema
+//   LDAPKit    LDAPCore + conexão via libldap (OpenLDAP) + Sources/LDAPKit/Platform/
+//   LDAPStudio app SwiftUI, só macOS
+//
+// No Windows não há OpenLDAP para MSVC (o port do vcpkg exclui windows); a conexão lá vai usar a
+// wldap32 do sistema. Até isso existir, o pacote no Windows declara só o LDAPCore.
 let apple: [Platform] = [.macOS]
 let nonApple: [Platform] = [.linux, .windows]
 
 var products: [Product] = [
-    .library(name: "LDAPKit", targets: ["LDAPKit"]),
+    .library(name: "LDAPCore", targets: ["LDAPCore"]),
 ]
 
 var targets: [Target] = [
     .target(
+        name: "LDAPCore",
+        dependencies: [
+            // Fora das plataformas Apple, swift-crypto substitui o CryptoKit (mesma API).
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonApple)),
+        ]
+    ),
+    .testTarget(
+        name: "LDAPCoreTests",
+        dependencies: ["LDAPCore"]
+    ),
+]
+
+#if !os(Windows)
+products.append(.library(name: "LDAPKit", targets: ["LDAPKit"]))
+targets += [
+    .target(
         name: "CLDAPSASL",
         linkerSettings: [
             .linkedLibrary("ldap"),
+            .linkedLibrary("lber", .when(platforms: [.linux])),  // no macOS faz parte da libldap
             .linkedFramework("GSS", .when(platforms: apple)),
             .linkedFramework("Security", .when(platforms: apple)),
         ]
     ),
     .target(
         name: "LDAPKit",
-        dependencies: [
-            "CLDAPSASL",
-            // Fora das plataformas Apple, swift-crypto substitui o CryptoKit (mesma API).
-            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonApple)),
-        ],
+        dependencies: ["LDAPCore", "CLDAPSASL"],
         linkerSettings: [
             .linkedLibrary("ldap"),
             .linkedFramework("GSS", .when(platforms: apple)),
@@ -36,6 +54,7 @@ var targets: [Target] = [
         dependencies: ["LDAPKit"]
     ),
 ]
+#endif
 
 #if os(macOS)
 products.append(.executable(name: "LDAPStudio", targets: ["LDAPStudio"]))

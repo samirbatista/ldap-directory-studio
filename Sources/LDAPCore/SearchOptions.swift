@@ -77,6 +77,8 @@ public struct SortResponse: Sendable, Equatable {
     public var result: Int
     public var attribute: String?
     public var ok: Bool { result == 0 }
+
+    package init(result: Int, attribute: String?) { self.result = result; self.attribute = attribute }
 }
 
 /// Codificação BER mínima dos controles de ordenação e VLV.

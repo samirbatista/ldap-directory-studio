@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import LDAPKit
+@testable import LDAPCore
 
 @Suite struct EntryComparisonTests {
     let a = LDAPEntry(dn: "uid=ana,ou=People,dc=x", attributes: [

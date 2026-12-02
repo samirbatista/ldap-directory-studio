@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import LDAPKit
+@testable import LDAPCore
 
 @Suite struct SchemaEditingTests {
     /// Schema mínimo para validação.

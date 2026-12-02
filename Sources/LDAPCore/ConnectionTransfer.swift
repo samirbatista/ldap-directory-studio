@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML  // XMLParser fora das plataformas Apple
+#endif
 
 /// Importar e exportar conexões: formato próprio (JSON) e o `connections.xml` do Apache Directory Studio.
 public enum ConnectionTransfer {

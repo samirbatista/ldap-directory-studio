@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import LDAPKit
+@testable import LDAPCore
 
 @Suite struct OpenLDAPAccessTests {
     // Regras reais do osixia/openldap (olcDatabase={1}mdb).

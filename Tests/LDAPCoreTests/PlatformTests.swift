@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import LDAPKit
+@testable import LDAPCore
 
 /// Partes da camada de plataforma que funcionam igual em qualquer sistema.
 @Suite struct PlatformPortableTests {

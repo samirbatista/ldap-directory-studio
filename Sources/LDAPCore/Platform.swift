@@ -26,7 +26,7 @@ public enum PlatformInfo {
         #endif
     }
 
-    static func unsupported(_ feature: String) -> LDAPError {
+    package static func unsupported(_ feature: String) -> LDAPError {
         LDAPError(code: -1, message: "\(feature) ainda não é suportado no \(systemName)")
     }
 }
@@ -61,5 +61,5 @@ public struct ClientIdentityInfo: Identifiable, Hashable, Sendable {
 }
 
 extension Result where Failure == Error {
-    var error: Error? { if case .failure(let e) = self { return e } else { return nil } }
+    package var error: Error? { if case .failure(let e) = self { return e } else { return nil } }
 }

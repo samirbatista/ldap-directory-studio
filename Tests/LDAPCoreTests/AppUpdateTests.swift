@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import LDAPKit
+@testable import LDAPCore
 
 @Suite struct AppUpdateTests {
     private func v(_ s: String) -> ReleaseVersion { ReleaseVersion(s)! }
