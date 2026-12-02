@@ -346,6 +346,13 @@ struct DraggableNodeLabel: View {
             .padding(.horizontal, 2)
             .background(RoundedRectangle(cornerRadius: 4).fill(isTargeted ? Color.accentColor.opacity(0.25) : .clear))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(isTargeted ? Color.accentColor : .clear, lineWidth: 1.5))
+            // O onDrag captura o clique do mouse sobre o rótulo, e a List deixa de mudar a seleção e de
+            // tratar o duplo clique (issue #1). Por isso o toque faz as duas coisas aqui. O arrastar continua
+            // no rótulo porque o itemProvider da List arrasta a linha selecionada, não a que está sob o mouse.
+            .onTapGesture {
+                session.selectedDN = node.dn
+                if NSApp.currentEvent?.clickCount == 2, node.hasChildren != false { node.isExpanded.toggle() }
+            }
             .onDrag {
                 guard !node.isRootDSE else { return NSItemProvider() }
                 model.dragging = EntryRef(connectionID: session.id, dn: node.dn)
