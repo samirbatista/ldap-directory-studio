@@ -35,6 +35,12 @@ struct ContentView: View {
         .sheet(item: $model.comparison) { req in
             CompareView(request: req)
         }
+        .sheet(item: $model.connectionImport) { req in
+            ImportConnectionsSheet(request: req)
+        }
+        .sheet(isPresented: $model.exportingConnections) {
+            ExportConnectionsSheet()
+        }
         .sheet(item: $model.transfer) { req in
             TransferSheet(request: req)
         }

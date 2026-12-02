@@ -17,6 +17,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **Editor de entrada** | Tabela atributo/valor com objectClass → RDN → MUST → MAY → operacionais; editar, adicionar e excluir valores; novo atributo com sugestões do schema; valores binários (hex dump, importar/exportar arquivo, prévia de `jpegPhoto`); editor de `userPassword` com hash SSHA/SHA/SSHA-256/SSHA-512; ver como LDIF |
 | **Operações** | Nova entrada (modelos + escolha de object classes + formulário gerado a partir dos atributos obrigatórios), renomear/mover (modrdn), excluir (inclusive subárvore recursiva), **arrastar e soltar** para mover ou copiar (também entre conexões) e recortar/copiar/colar entradas |
 | **Busca** | Base, filtro, escopo, atributos, limite; filtros prontos; histórico (guardado entre sessões); **buscas salvas** com nome; resultados em tabela com detalhes; "Mostrar na árvore"; exportar LDIF/CSV |
+| **Importar e exportar conexões** | Arquivo próprio (.json, sem senhas) e o `connections.xml` do Apache Directory Studio, nos dois sentidos; importação com prévia, aviso do que não se converte e detecção de conexões já existentes |
 | **Troca de senha** | Operação Password Modify (RFC 3062) com o controle de política de senha: trocar a própria senha (com a senha atual, atualizando a conexão e o Keychain), redefinir a de outra conta ou deixar o servidor gerar uma; recusas da política explicadas (curta, repetida, fraca…) |
 | **Operações em lote** | Sobre os resultados de uma busca (todos ou os selecionados): substituir, adicionar ou remover valores com marcadores por entrada (`{uid}`, `{rdn}`, `{dn}`), com prévia em LDIF, ou excluir as entradas (opcionalmente com as subárvores); progresso, interrupção e relatório de erros |
 | **Comparar entradas** | Marque uma entrada como A e compare com outra, inclusive de outra conexão; diferenças por atributo e valor, filtros (só diferenças, ignorar maiúsculas, operacionais) e cópia de atributos A→B ou B→A com prévia em LDIF |
@@ -161,6 +162,30 @@ perdidas) e continuam editáveis pelo LDIF. O formato `ACIItem` do ApacheDS não
   entrada pelo app atualiza os favoritos e as bases de busca da subárvore.
 
 ![Favoritos e buscas salvas](docs/screenshot-favoritos.jpg)
+
+## Importar e exportar conexões
+
+Menu **Arquivo**:
+
+- **Exportar conexões…** escolhe as conexões e o formato:
+  - **LDAP Directory Studio (.json):** tudo da conexão, inclusive SASL, Kerberos e CA específica.
+    Senhas nunca vão no arquivo, nem a referência ao certificado de cliente no Keychain (que só
+    vale neste Mac).
+  - **Apache Directory Studio (connections.xml):** servidor, criptografia, bind simples, SASL
+    DIGEST-MD5/CRAM-MD5/GSSAPI, base DN, limite e paginação, no formato que o Directory Studio
+    lê. O que não existe lá (outros mecanismos SASL, certificado de cliente, CA específica) é
+    avisado.
+- **Importar conexões…** aceita o .json do app (ou o próprio `connections.json`), o
+  `connections.xml` do Apache Directory Studio e exportações em .zip (o app procura o arquivo de
+  conexões dentro). **Importar do Apache Directory Studio** lê direto o arquivo de uma instalação
+  existente (`~/.ApacheDirectoryStudio/…/connections.xml`). Também dá para abrir um desses
+  arquivos com o app pelo Finder ("Abrir com") ou soltando-o no ícone do Dock.
+- Antes de importar, o app lista as conexões com avisos do que muda (ex.: configuração Kerberos
+  própria do Directory Studio, conexão somente leitura) e desmarca as que **já existem** (mesmo
+  servidor, porta, criptografia e identidade). Senhas que o Directory Studio gravou no arquivo
+  podem ir para o Keychain. Uma conexão importada nunca sobrescreve outra.
+
+![Importar conexões](docs/screenshot-importar-conexoes.jpg)
 
 ## Troca de senha (Password Modify)
 

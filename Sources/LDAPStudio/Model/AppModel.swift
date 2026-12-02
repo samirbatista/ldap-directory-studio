@@ -24,6 +24,9 @@ final class AppModel {
     var dragging: EntryRef?
     var entryClipboard: EntryClipboard?
     var transfer: TransferRequest?
+    /// Importação e exportação de conexões.
+    var connectionImport: ConnectionImportRequest?
+    var exportingConnections = false
 
     /// Cola a entrada da área de transferência como filha de `parent`.
     func paste(into session: BrowserSession, parent: String) {

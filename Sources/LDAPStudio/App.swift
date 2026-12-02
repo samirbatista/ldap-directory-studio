@@ -10,6 +10,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Modelo do app (definido quando a janela aparece); arquivos abertos antes disso esperam.
+    @MainActor var model: AppModel? {
+        didSet { if let model { pending.forEach { ConnectionFiles.read($0, model: model) }; pending = [] } }
+    }
+    @MainActor private var pending: [URL] = []
+
+    /// Arquivo de conexões aberto pelo Finder ("Abrir com") ou solto no ícone do Dock.
+    /// Tratado aqui (e não com onOpenURL) para não abrir uma janela nova a cada arquivo.
+    @MainActor func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.isFileURL {
+            if let model { ConnectionFiles.read(url, model: model) } else { pending.append(url) }
+        }
+    }
 }
 
 @main
@@ -22,6 +36,7 @@ struct LDAPStudioApp: App {
             ContentView()
                 .environment(model)
                 .frame(minWidth: 1000, minHeight: 600)
+                .onAppear { delegate.model = model }
         }
         .defaultSize(width: 1360, height: 840)
         .commands { AppCommands(model: model) }
@@ -40,6 +55,14 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Nova conexão…") { model.newConnection() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
+            Divider()
+            Button("Importar conexões…") { ConnectionFiles.chooseAndRead(model: model) }
+            Button("Importar do Apache Directory Studio") {
+                ConnectionFiles.read(ConnectionTransfer.apacheDSDefaultFile, model: model)
+            }
+            .disabled(!FileManager.default.fileExists(atPath: ConnectionTransfer.apacheDSDefaultFile.path))
+            Button("Exportar conexões…") { model.exportingConnections = true }
+                .disabled(model.store.connections.isEmpty)
         }
         CommandMenu("LDAP") {
             Button("Atualizar entrada") {
