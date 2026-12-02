@@ -267,6 +267,23 @@ Em servidores que anunciam a operação estendida **Password Modify (RFC 3062)**
 
 ![Trocar minha senha](docs/screenshot-senha.jpg)
 
+## Senha Samba (sambaNTPassword)
+
+Em diretórios com o schema do Samba (`sambaSamAccount`), o atributo **`sambaNTPassword`** guarda o
+**hash NT** da senha: MD4 da senha em UTF-16LE, em 32 dígitos hexadecimais maiúsculos. O app gera esse
+hash e não grava a senha em si.
+
+- **Senha Samba…** (botão com a chave cheia no editor de contas Samba), ou editar o valor de
+  `sambaNTPassword`: pede a nova senha e a confirmação e grava o hash NT. Opções:
+  - **Atualizar sambaPwdLastSet** (ligada): grava a data da troca, como o `smbpasswd` faz.
+  - **Remover sambaLMPassword** (ligada, só aparece se a entrada tiver): o hash LM é fraco e deixaria
+    de corresponder à nova senha.
+  - **Gravar também em userPassword**, com o hash escolhido, para trocar as duas senhas de uma vez.
+- Ao editar o **`userPassword`** de uma conta Samba, **Atualizar também sambaNTPassword** (ligada)
+  mantém as duas senhas iguais.
+- Em **Novo atributo**, `sambaNTPassword` pede a senha e grava o hash.
+- Na tabela, `sambaNTPassword` e `sambaLMPassword` aparecem mascarados ("NTLM ••••••••").
+
 ## Operações em lote
 
 Na aba **Busca**, o botão de lote (ao lado de exportar) ou o menu de contexto dos resultados abre a

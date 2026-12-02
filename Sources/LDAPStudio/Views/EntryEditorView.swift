@@ -17,6 +17,10 @@ struct AttrRow: Identifiable, Hashable {
     var id: String { "\(attribute.lowercased())#\(index)" }
     var display: String { decoded ?? raw }
     var raw: String { binary ? LDAPValue.displayString(value) : (String(data: value, encoding: .utf8) ?? LDAPValue.displayString(value)) }
+    /// Valores mascarados na tabela (userPassword e os hashes de senha do Samba).
+    var isPasswordAttribute: Bool {
+        attribute.lowercased() == "userpassword" || NTHash.isNTAttribute(attribute) || NTHash.isLMAttribute(attribute)
+    }
 }
 
 struct ValueEditRequest: Identifiable {
@@ -234,6 +238,16 @@ struct EntryEditorView: View {
                 }
                 .help("Trocar a senha pela operação Password Modify do servidor")
             }
+            if NTHash.isSambaAccount(entry) {
+                Button {
+                    editRequest = ValueEditRequest(attribute: entry.attribute(NTHash.attribute)?.name ?? NTHash.attribute,
+                                                   original: entry.attribute(NTHash.attribute)?.values.first)
+                } label: {
+                    Label("Senha Samba…", systemImage: "key.horizontal.fill")
+                }
+                .help("Trocar a senha Samba (sambaNTPassword, hash NT)")
+                .disabled(readOnly)
+            }
             Button { addingAttribute = true } label: { Label("Novo atributo", systemImage: "plus") }
                 .help("Adicionar atributo")
                 .disabled(entry.dn.isEmpty || readOnly)
@@ -281,7 +295,7 @@ struct ValueCell: View {
                 } else {
                     Image(systemName: "01.square").foregroundStyle(.secondary)
                 }
-            } else if row.attribute.lowercased() == "userpassword" {
+            } else if row.isPasswordAttribute {
                 Image(systemName: "key").foregroundStyle(.secondary)
             }
             if row.decoded != nil && row.binary {
@@ -289,7 +303,7 @@ struct ValueCell: View {
             } else if row.decoded != nil {
                 Image(systemName: "wand.and.stars").foregroundStyle(.secondary).help("Valor interpretado (Active Directory)")
             }
-            Text(row.attribute.lowercased() == "userpassword" ? maskPassword(row.display) : row.display)
+            Text(row.isPasswordAttribute ? maskPassword(row) : row.display)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .foregroundStyle(row.kind == .operational ? .secondary : .primary)
@@ -298,7 +312,10 @@ struct ValueCell: View {
         .help(row.decoded != nil ? "Valor bruto: \(row.raw)" : row.binary ? "\(row.value.count) bytes" : row.display)
     }
 
-    private func maskPassword(_ s: String) -> String {
+    private func maskPassword(_ row: AttrRow) -> String {
+        let s = row.display
+        if NTHash.isNTAttribute(row.attribute) { return NTHash.isValid(s) ? "NTLM ••••••••" : "•••••••• (valor inválido)" }
+        if NTHash.isLMAttribute(row.attribute) { return "LM ••••••••" }
         if s.hasPrefix("{"), let end = s.firstIndex(of: "}") { return String(s[...end]) + " ••••••••" }
         return "•••••••• (texto puro)"
     }
@@ -321,8 +338,18 @@ struct ValueEditorSheet: View {
     @ViewState private var password = ""
     @ViewState private var verifyPassword = ""
     @ViewState private var saving = false
+    /// sambaNTPassword: atualizar sambaPwdLastSet, remover o hash LM antigo e gravar também userPassword.
+    @ViewState private var updatePwdLastSet = true
+    @ViewState private var removeLM = true
+    @ViewState private var alsoUserPassword = false
+    /// userPassword numa conta Samba: gravar também sambaNTPassword.
+    @ViewState private var alsoSamba = true
 
-    private var isPassword: Bool { request.attribute.lowercased() == "userpassword" }
+    private var isUserPassword: Bool { request.attribute.lowercased() == "userpassword" }
+    private var isNT: Bool { NTHash.isNTAttribute(request.attribute) }
+    private var isPassword: Bool { isUserPassword || isNT }
+    private var isSamba: Bool { NTHash.isSambaAccount(entry) }
+    private var hasLM: Bool { entry.attribute(NTHash.lmAttribute)?.values.isEmpty == false }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -374,19 +401,44 @@ struct ValueEditorSheet: View {
     private var passwordEditor: some View {
         Form {
             if let o = request.original, let s = String(data: o, encoding: .utf8) {
-                LabeledContent("Atual", value: s.hasPrefix("{") ? String(s.prefix(while: { $0 != "}" })) + "}…" : "texto puro")
+                LabeledContent("Atual", value: currentDescription(s))
             }
             SecureField("Nova senha", text: $password)
             SecureField("Confirmar", text: $verifyPassword)
-            Picker("Hash", selection: $hash) {
-                ForEach(PasswordHash.allCases) { Text($0.rawValue).tag($0) }
+            if isNT {
+                LabeledContent("Hash", value: "NT (MD4 da senha em UTF-16LE, hexadecimal maiúsculo)")
+                Toggle("Atualizar sambaPwdLastSet", isOn: $updatePwdLastSet)
+                    .help("Grava a data da troca, como o smbpasswd faz; o Samba usa esse valor para a expiração da senha.")
+                if hasLM {
+                    Toggle("Remover sambaLMPassword (hash LM antigo)", isOn: $removeLM)
+                        .help("O hash LM é fraco e deixaria de corresponder à nova senha.")
+                }
+                Toggle("Gravar também em userPassword", isOn: $alsoUserPassword)
+                if alsoUserPassword { hashPicker(label: "Hash do userPassword") }
+            } else {
+                hashPicker(label: "Hash")
+                if isSamba {
+                    Toggle("Atualizar também sambaNTPassword", isOn: $alsoSamba)
+                        .help("A entrada é uma conta Samba (sambaSamAccount): grava o hash NT da mesma senha e atualiza sambaPwdLastSet.")
+                }
             }
             if !verifyPassword.isEmpty && password != verifyPassword {
                 Text("As senhas não conferem").foregroundStyle(.red).font(.caption)
             }
         }
         .formStyle(.grouped)
-        .frame(height: 220)
+        .frame(height: isNT ? (hasLM ? 300 : 270) + (alsoUserPassword ? 30 : 0) : (isSamba ? 250 : 220))
+    }
+
+    private func hashPicker(label: String) -> some View {
+        Picker(label, selection: $hash) {
+            ForEach(PasswordHash.allCases) { Text($0.rawValue).tag($0) }
+        }
+    }
+
+    private func currentDescription(_ s: String) -> String {
+        if isNT { return NTHash.isValid(s) ? "hash NT" : "valor inválido (não são 32 dígitos hexadecimais)" }
+        return s.hasPrefix("{") ? String(s.prefix(while: { $0 != "}" })) + "}…" : "texto puro"
     }
 
     private var binaryEditor: some View {
@@ -437,6 +489,13 @@ struct ValueEditorSheet: View {
     private func save() async {
         saving = true
         defer { saving = false }
+        if isNT {
+            var mods = NTHash.modifications(for: password, entry: entry, updatePwdLastSet: updatePwdLastSet,
+                                            removeLM: hasLM && removeLM)
+            if alsoUserPassword { mods.append(LDAPModification(.replace, "userPassword", strings: [hash.hash(password)])) }
+            if await session.modify(dn, mods) { dismiss() }
+            return
+        }
         let newValue: Data
         if isPassword { newValue = Data(hash.hash(password).utf8) }
         else if binary { newValue = data }
@@ -454,6 +513,9 @@ struct ValueEditorSheet: View {
             }
         } else {
             mods = [LDAPModification(.add, request.attribute, [newValue])]
+        }
+        if isUserPassword && isSamba && alsoSamba {
+            mods += NTHash.modifications(for: password, entry: entry, updatePwdLastSet: true, removeLM: false)
         }
         if await session.modify(dn, mods) { dismiss() }
     }
@@ -507,9 +569,16 @@ struct AddAttributeSheet: View {
                 Text("Atributo binário: após criar com um valor provisório, edite-o para importar um arquivo.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            TextField("Valor", text: $value, axis: .vertical)
-                .lineLimit(1...6)
-                .textFieldStyle(.roundedBorder)
+            if NTHash.isNTAttribute(name) {
+                SecureField("Senha", text: $value)
+                    .textFieldStyle(.roundedBorder)
+                Text("Será gravado o hash NT da senha (32 dígitos hexadecimais em maiúsculas).")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                TextField("Valor", text: $value, axis: .vertical)
+                    .lineLimit(1...6)
+                    .textFieldStyle(.roundedBorder)
+            }
             HStack {
                 Spacer()
                 Button("Cancelar", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -517,7 +586,7 @@ struct AddAttributeSheet: View {
                     Task {
                         let v = name.lowercased() == "userpassword"
                             ? (PasswordHash(rawValue: UserDefaults.standard.string(forKey: "defaultPasswordHash") ?? "") ?? .ssha).hash(value)
-                            : value
+                            : NTHash.isNTAttribute(name) ? NTHash.hash(value) : value
                         if await session.modify(entry.dn, [LDAPModification(.add, name, strings: [v])]) { dismiss() }
                     }
                 }
