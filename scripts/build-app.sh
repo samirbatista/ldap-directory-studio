@@ -5,10 +5,14 @@ cd "$(dirname "$0")/.."
 
 CONFIG=${CONFIG:-release}
 APP="build/LDAP Directory Studio.app"
-VERSION=${VERSION:-0.1.0}
+VERSION=${VERSION:-0.1.0}            # CFBundleShortVersionString (só números: 0.1.0)
+BUILD_NUMBER=${BUILD_NUMBER:-$VERSION} # CFBundleVersion
+# UNIVERSAL=1 gera um binário para Apple Silicon e Intel (arm64 + x86_64).
+ARCH_FLAGS=()
+[[ "${UNIVERSAL:-0}" == "1" ]] && ARCH_FLAGS=(--arch arm64 --arch x86_64)
 
-swift build -c "$CONFIG" --product LDAPStudio
-BIN="$(swift build -c "$CONFIG" --show-bin-path)/LDAPStudio"
+swift build -c "$CONFIG" --product LDAPStudio "${ARCH_FLAGS[@]}"
+BIN="$(swift build -c "$CONFIG" "${ARCH_FLAGS[@]}" --show-bin-path)/LDAPStudio"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -26,7 +30,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>LDAPStudio</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleDevelopmentRegion</key><string>pt-BR</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>

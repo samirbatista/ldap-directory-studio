@@ -492,6 +492,27 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
 
 configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), editor de permissões do AD (`nTSecurityDescriptor`).
 
+## Publicar uma nova versão
+
+As versões seguem `vMAIOR.MENOR.CORREÇÃO`, com sufixo para pré-releases (`v0.2.0-beta`, `v1.0.0-rc.1`).
+
+1. Commit e push de tudo na `main`.
+2. Opcional: escreva as notas em `docs/releases/<tag>.md` (sem esse arquivo, as notas são os
+   commits desde a tag anterior).
+3. Rode:
+
+```bash
+./scripts/release.sh v0.2.0
+```
+
+O script confere se a `main` está limpa e igual à do GitHub, roda os testes, gera o app
+**universal** (Apple Silicon + Intel) com a versão no `Info.plist`, empacota em
+`dist/LDAP-Directory-Studio-<tag>-macOS.zip` (com `.sha256`), cria a **tag anotada**, envia a tag e
+cria a **release** no GitHub com o zip anexado. Tags com sufixo (`-beta`, `-rc.1`) viram
+pré-release; `DRAFT=1 ./scripts/release.sh …` cria a release como rascunho para revisar antes.
+
+Precisa do [GitHub CLI](https://cli.github.com) autenticado (`gh auth login`).
+
 ## Licença
 
 Distribuído sob a [Apache License 2.0](LICENSE). Veja também o arquivo [NOTICE](NOTICE).

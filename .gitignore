@@ -17,3 +17,6 @@ build/
 *.xcuserstate
 xcuserdata/
 .claude/
+
+# Pacotes de release
+dist/
