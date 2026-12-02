@@ -1,5 +1,8 @@
+import CLDAPSASL
 import Foundation
+#if canImport(ldap)
 import ldap
+#endif
 
 /// Troca de senha pela operação estendida Password Modify (RFC 3062), com o controle de política de
 /// senha (draft-behera-ldap-password-policy) para explicar recusas do servidor.

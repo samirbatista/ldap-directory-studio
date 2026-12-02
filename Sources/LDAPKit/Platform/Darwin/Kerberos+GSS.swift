@@ -1,16 +1,7 @@
+#if os(macOS)
 import CLDAPSASL
 import Foundation
 import GSS
-
-/// Ticket Kerberos presente no cache de credenciais do usuário (o mesmo de `klist` / Ticket Viewer).
-public struct KerberosCredential: Hashable, Sendable, Identifiable {
-    public let principal: String
-    /// Segundos restantes de validade (0 = expirado).
-    public let lifetime: UInt32
-    public var id: String { principal }
-    public var isExpired: Bool { lifetime == 0 }
-    public var expiration: Date { Date().addingTimeInterval(TimeInterval(lifetime)) }
-}
 
 /// Acesso ao Kerberos do macOS (Heimdal) via GSS.framework.
 public enum Kerberos {
@@ -94,3 +85,4 @@ public enum Kerberos {
         return String(decoding: UnsafeRawBufferPointer(start: v, count: buf.length), as: UTF8.self)
     }
 }
+#endif

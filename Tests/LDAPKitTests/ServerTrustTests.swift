@@ -1,9 +1,12 @@
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 import Testing
 @testable import LDAPKit
 
 @Suite struct ServerTrustUnitTests {
+    #if os(macOS)
     @Test func parsesPEMAndRejectsGarbage() throws {
         let pki = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/pki").standardizedFileURL
         guard let pem = try? String(contentsOf: pki.appendingPathComponent("ca.crt"), encoding: .utf8) else { return }
@@ -20,6 +23,7 @@ import Testing
         #expect(throws: LDAPError.self) { try ServerTrust.certificates(fromPEM: "nada aqui") }
         #expect(throws: LDAPError.self) { try ServerTrust.certificates(from: Data([1, 2, 3])) }
     }
+    #endif
 
     @Test func trustModeMapping() {
         var c = LDAPConnectionConfig()

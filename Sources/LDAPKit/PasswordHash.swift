@@ -1,4 +1,8 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto  // swift-crypto: mesma API fora das plataformas Apple
+#endif
 import Foundation
 
 /// Gera valores de `userPassword` no formato `{ESQUEMA}base64`.

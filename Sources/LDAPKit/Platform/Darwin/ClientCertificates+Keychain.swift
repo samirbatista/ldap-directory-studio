@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import Security
 
@@ -24,16 +25,6 @@ public final class TLSClientIdentity: @unchecked Sendable {
         self.certificates = certs
         self.subject = cert.flatMap { SecCertificateCopySubjectSummary($0) as String? } ?? "?"
     }
-}
-
-/// Identidade disponível no Keychain, para o seletor da interface.
-public struct ClientIdentityInfo: Identifiable, Hashable, Sendable {
-    public let persistentRef: Data
-    public let subject: String
-    public let issuer: String
-    public let notAfter: Date?
-    public var id: Data { persistentRef }
-    public var isExpired: Bool { notAfter.map { $0 < Date() } ?? false }
 }
 
 public enum ClientCertificates {
@@ -162,7 +153,4 @@ public enum ClientCertificates {
         (SecCopyErrorMessageString(status, nil) as String?).map { "\($0) (\(status))" } ?? "OSStatus \(status)"
     }
 }
-
-extension Result where Failure == Error {
-    var error: Error? { if case .failure(let e) = self { return e } else { return nil } }
-}
+#endif
