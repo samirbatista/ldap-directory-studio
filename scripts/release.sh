@@ -29,12 +29,10 @@ NUM=${TAG#v}; NUM=${NUM%%-*}
 [[ "$NUM" == *.*.* ]] || NUM="$NUM.0"
 UNIVERSAL=1 VERSION="$NUM" BUILD_NUMBER="$(git rev-list --count HEAD)" ./scripts/build-app.sh
 
-# 4. Pacote + checksum
-mkdir -p dist
+# 4. Pacotes (.dmg para instalar arrastando, .zip como alternativa) + checksums
+./scripts/package.sh "$TAG"
+DMG="dist/LDAP-Directory-Studio-$TAG-macOS.dmg"
 ZIP="dist/LDAP-Directory-Studio-$TAG-macOS.zip"
-rm -f "$ZIP" "$ZIP.sha256"
-ditto -c -k --keepParent "build/LDAP Directory Studio.app" "$ZIP"
-(cd dist && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
 
 # 5. Notas
 NOTES=$(mktemp)
@@ -51,6 +49,6 @@ git push origin "$TAG"
 FLAGS=(--title "LDAP Directory Studio $TAG" --notes-file "$NOTES" --verify-tag)
 [[ "$TAG" == *-* ]] && FLAGS+=(--prerelease)
 [[ "${DRAFT:-0}" == "1" ]] && FLAGS+=(--draft)
-gh release create "$TAG" "$ZIP" "$ZIP.sha256" "${FLAGS[@]}"
+gh release create "$TAG" "$DMG" "$DMG.sha256" "$ZIP" "$ZIP.sha256" "${FLAGS[@]}"
 rm -f "$NOTES"
 echo "Publicado: $(gh release view "$TAG" --json url --jq .url)"

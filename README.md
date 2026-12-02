@@ -6,6 +6,19 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 
 ![Editor de entradas](docs/screenshot-entrada.jpg)
 
+## Baixar
+
+**[⬇ Baixar a versão mais recente](https://github.com/samirbatista/ldap-directory-studio/releases)** —
+na página da versão, em *Assets*, baixe o arquivo **`.dmg`**.
+
+1. Abra o `.dmg` e arraste **LDAP Directory Studio** para **Aplicativos**.
+2. Na primeira abertura o macOS bloqueia o app, porque ele ainda não é assinado com um Developer ID
+   da Apple. Abra-o uma vez e depois vá em **Ajustes do Sistema ▸ Privacidade e Segurança ▸ Abrir
+   Mesmo Assim** (ou rode `xattr -dr com.apple.quarantine "/Applications/LDAP Directory Studio.app"`).
+
+Requisitos: macOS 14 (Sonoma) ou mais recente, Apple Silicon ou Intel. Para compilar a partir do
+código, veja [Compilar e executar](#compilar-e-executar).
+
 ## Funcionalidades
 
 | Área | O que faz |
@@ -507,8 +520,9 @@ As versões seguem `vMAIOR.MENOR.CORREÇÃO`, com sufixo para pré-releases (`v0
 
 O script confere se a `main` está limpa e igual à do GitHub, roda os testes, gera o app
 **universal** (Apple Silicon + Intel) com a versão no `Info.plist`, empacota em
-`dist/LDAP-Directory-Studio-<tag>-macOS.zip` (com `.sha256`), cria a **tag anotada**, envia a tag e
-cria a **release** no GitHub com o zip anexado. Tags com sufixo (`-beta`, `-rc.1`) viram
+`dist/` como **`.dmg`** (para instalar arrastando para Aplicativos) e `.zip`, cada um com `.sha256`
+(`scripts/package.sh`), cria a **tag anotada**, envia a tag e cria a **release** no GitHub com os
+arquivos anexados. Tags com sufixo (`-beta`, `-rc.1`) viram
 pré-release; `DRAFT=1 ./scripts/release.sh …` cria a release como rascunho para revisar antes.
 
 Precisa do [GitHub CLI](https://cli.github.com) autenticado (`gh auth login`).
