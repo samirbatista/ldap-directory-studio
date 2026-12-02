@@ -7,7 +7,8 @@ struct SearchView: View {
     @Bindable var session: BrowserSession
     @ViewState private var askingName = false
     @ViewState private var newName = ""
-    @ViewState private var selection: LDAPEntry.ID? = nil
+    @ViewState private var selection = Set<LDAPEntry.ID>()
+    @ViewState private var batch = false
 
     private var columns: [String] {
         session.searchParams.attributes
@@ -25,7 +26,7 @@ struct SearchView: View {
             }
             .frame(minHeight: 260, maxHeight: .infinity, alignment: .top)
 
-            if let dn = selection, let e = session.searchResults.first(where: { $0.dn == dn }) {
+            if selection.count == 1, let dn = selection.first, let e = session.searchResults.first(where: { $0.dn == dn }) {
                 SearchResultDetail(entry: e) { Task { await session.reveal(dn) } }
                     .frame(minHeight: 150, idealHeight: 220)
             }
@@ -145,6 +146,12 @@ struct SearchView: View {
                 } label: { Label("Salvar busca…", systemImage: "star").labelStyle(.iconOnly) }
                     .help("Salvar esta busca com um nome")
                     .fixedSize()
+                Button { batch = true } label: {
+                    Label("Operação em lote…", systemImage: "square.stack.3d.down.forward").labelStyle(.iconOnly)
+                }
+                .help("Modificar ou excluir os resultados de uma vez")
+                .fixedSize()
+                .disabled(session.searchResults.isEmpty || session.searchRunning)
                 Menu {
                     Button("Abrir no editor LDIF") { session.openInLDIFEditor(LDIF.export(session.searchResults), append: true) }
                     Divider()
@@ -158,6 +165,10 @@ struct SearchView: View {
             }
         }
         .padding(12)
+        .sheet(isPresented: $batch) {
+            let order = session.searchResults.map(\.dn)
+            BatchOperationSheet(session: session, allDNs: order, selectedDNs: order.filter { selection.contains($0) })
+        }
         .alert("Salvar busca", isPresented: $askingName) {
             TextField("Nome", text: $newName)
             Button("Salvar") { session.saveCurrentSearch(name: newName) }
@@ -196,6 +207,12 @@ struct SearchView: View {
                     Button("Buscar a partir daqui") { session.searchParams.base = dn }
                     Divider()
                     CompareMenuItems(session: session, dn: dn)
+                }
+                if !ids.isEmpty {
+                    Divider()
+                    Button(ids.count > 1 ? "Operação em lote nas \(ids.count) selecionadas…" : "Operação em lote…") {
+                        selection = ids; batch = true
+                    }
                 }
             } primaryAction: { ids in
                 if let dn = ids.first { Task { await session.reveal(dn) } }

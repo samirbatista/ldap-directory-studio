@@ -17,6 +17,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **Editor de entrada** | Tabela atributo/valor com objectClass → RDN → MUST → MAY → operacionais; editar, adicionar e excluir valores; novo atributo com sugestões do schema; valores binários (hex dump, importar/exportar arquivo, prévia de `jpegPhoto`); editor de `userPassword` com hash SSHA/SHA/SSHA-256/SSHA-512; ver como LDIF |
 | **Operações** | Nova entrada (modelos + escolha de object classes + formulário gerado a partir dos atributos obrigatórios), renomear/mover (modrdn), excluir (inclusive subárvore recursiva), **arrastar e soltar** para mover ou copiar (também entre conexões) e recortar/copiar/colar entradas |
 | **Busca** | Base, filtro, escopo, atributos, limite; filtros prontos; histórico (guardado entre sessões); **buscas salvas** com nome; resultados em tabela com detalhes; "Mostrar na árvore"; exportar LDIF/CSV |
+| **Operações em lote** | Sobre os resultados de uma busca (todos ou os selecionados): substituir, adicionar ou remover valores com marcadores por entrada (`{uid}`, `{rdn}`, `{dn}`), com prévia em LDIF, ou excluir as entradas (opcionalmente com as subárvores); progresso, interrupção e relatório de erros |
 | **Comparar entradas** | Marque uma entrada como A e compare com outra, inclusive de outra conexão; diferenças por atributo e valor, filtros (só diferenças, ignorar maiúsculas, operacionais) e cópia de atributos A→B ou B→A com prévia em LDIF |
 | **Favoritos** | Marque entradas com a estrela (⌘D) ou pelo menu da árvore; ficam no topo da árvore, por conexão, e acompanham renomeações/movimentações feitas no app |
 | **Esquema** | Navegador de object classes, tipos de atributo, sintaxes e regras de comparação, com links entre definições, herança de MUST, subclasses e "usado por" |
@@ -159,6 +160,30 @@ perdidas) e continuam editáveis pelo LDIF. O formato `ACIItem` do ApacheDS não
   entrada pelo app atualiza os favoritos e as bases de busca da subárvore.
 
 ![Favoritos e buscas salvas](docs/screenshot-favoritos.jpg)
+
+## Operações em lote
+
+Na aba **Busca**, o botão de lote (ao lado de exportar) ou o menu de contexto dos resultados abre a
+operação em lote sobre **todos os resultados** ou só os **selecionados** (a tabela aceita seleção
+múltipla).
+
+- **Modificar atributos:** uma ou mais alterações, cada uma *substituir*, *adicionar* ou *remover*
+  um atributo, com um valor por linha. Os valores aceitam marcadores com dados de cada entrada:
+  `{atributo}` (primeiro valor), `{rdn}` e `{dn}` — por exemplo `mail` = `{uid}@exemplo.com`.
+  *Remover* sem valores apaga o atributo inteiro; *substituir* sem valores também.
+- **Pular o que não mudaria nada** (ligado por padrão): cada entrada é relida antes e o app deixa
+  de fora valores que já existem, valores a remover que não estão lá e substituições pelos mesmos
+  valores. Assim um lote pode ser repetido sem erros de "valor já existe", e o relatório separa
+  entradas alteradas das que ficaram iguais.
+- **Prévia:** mostra o LDIF que seria aplicado às primeiras entradas, já com os marcadores trocados
+  e os avisos (ex.: entrada sem o atributo usado no marcador).
+- **Excluir entradas:** das mais profundas para as mais rasas, com opção de incluir as subárvores
+  (no Active Directory usa o Tree Delete) e confirmação antes.
+- **Execução:** barra de progresso, botão para interromper, opção de continuar ou parar no primeiro
+  erro e, no fim, o total de alteradas / sem alteração / com erro, com a mensagem de cada falha. O
+  que foi aplicado vai para o Log em LDIF, e resultados, árvore e entrada aberta são atualizados.
+
+![Operação em lote](docs/screenshot-lote.jpg)
 
 ## Comparar entradas
 
