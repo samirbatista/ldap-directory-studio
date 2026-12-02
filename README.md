@@ -491,3 +491,11 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
 ## Ainda não implementado (em relação ao Directory Studio)
 
 configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), editor de permissões do AD (`nTSecurityDescriptor`).
+
+## Licença
+
+Distribuído sob a [Apache License 2.0](LICENSE). Veja também o arquivo [NOTICE](NOTICE).
+
+Este projeto é independente e apenas inspirado no Apache Directory Studio; não é afiliado à Apache
+Software Foundation. As senhas que aparecem nos testes e em `scripts/` são de servidores de teste
+descartáveis criados localmente com Docker.

@@ -1,0 +1,8 @@
+LDAP Directory Studio
+Copyright 2026 Samir Patrice
+
+Este produto é distribuído sob a Apache License, Version 2.0 (veja o arquivo LICENSE).
+
+Projeto independente, inspirado no fluxo de trabalho do Apache Directory Studio
+(https://directory.apache.org/studio/). Não contém código do Apache Directory Studio e não é
+afiliado à Apache Software Foundation nem endossado por ela.

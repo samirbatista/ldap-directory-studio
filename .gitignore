@@ -3,3 +3,17 @@ build/
 *.app
 .DS_Store
 .swiftpm/
+
+# Segurança: nunca versionar chaves, certificados, keychains ou segredos
+*.p12
+*.pfx
+*.pem
+*.key
+*.keytab
+*.keychain
+*.keychain-db
+.env
+.env.*
+*.xcuserstate
+xcuserdata/
+.claude/
