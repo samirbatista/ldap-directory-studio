@@ -24,7 +24,7 @@ public extension SchemaDefinition {
     }
     var must: [String] { list("MUST") }
     var may: [String] { list("MAY") }
-    var superiors: [String] { list("SUP") }
+    public var superiors: [String] { list("SUP") }
     var syntax: String? { fields["SYNTAX"]?.first.map { $0.components(separatedBy: "{").first ?? $0 } }
     var isSingleValue: Bool { flags.contains("SINGLE-VALUE") }
     var isOperational: Bool {

@@ -7,10 +7,24 @@ public struct SearchSpec: Codable, Hashable, Sendable {
     public var scope: LDAPScope
     public var attributes: String
     public var sizeLimit: Int
+    /// Opções avançadas (aliases, tempo, ordenação, VLV).
+    public var options: SearchOptions
 
     public init(base: String = "", filter: String = "(objectClass=*)", scope: LDAPScope = .subtree,
-                attributes: String = "*", sizeLimit: Int = 1000) {
+                attributes: String = "*", sizeLimit: Int = 1000, options: SearchOptions = SearchOptions()) {
         self.base = base; self.filter = filter; self.scope = scope; self.attributes = attributes; self.sizeLimit = sizeLimit
+        self.options = options
+    }
+
+    /// Tolerante: históricos e buscas salvas de versões anteriores não têm `options`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        base = try c.decodeIfPresent(String.self, forKey: .base) ?? ""
+        filter = try c.decodeIfPresent(String.self, forKey: .filter) ?? "(objectClass=*)"
+        scope = try c.decodeIfPresent(LDAPScope.self, forKey: .scope) ?? .subtree
+        attributes = try c.decodeIfPresent(String.self, forKey: .attributes) ?? "*"
+        sizeLimit = try c.decodeIfPresent(Int.self, forKey: .sizeLimit) ?? 1000
+        options = try c.decodeIfPresent(SearchOptions.self, forKey: .options) ?? SearchOptions()
     }
 
     /// Lista de atributos a pedir ao servidor.

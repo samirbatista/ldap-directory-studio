@@ -366,34 +366,71 @@ public final class LDAPConnection: @unchecked Sendable {
     public func search(
         base: String, scope: LDAPScope = .subtree, filter: String = "(objectClass=*)",
         attributes: [String] = ["*"], sizeLimit: Int? = nil, paged: Bool = true,
-        controls: [RequestControl] = []
+        controls: [RequestControl] = [], options: SearchOptions = SearchOptions(), vlv: VLVRequest? = nil
     ) async throws -> LDAPSearchResult {
-        let controls = controls + operationControls
-        let limit = sizeLimit ?? config.sizeLimit
-        let pageSize = (paged && supportsPaging && config.pageSize > 0) ? config.pageSize : 0
+        var controls = controls + operationControls
+        if !options.sortKeys.isEmpty {
+            // Não crítico: se o servidor não ordenar, o app ordena (ver abaixo).
+            controls.append(RequestControl(oid: SearchControls.sortRequest, value: SearchControls.sortValue(options.sortKeys)))
+        }
+        if let vlv {
+            // Crítico: sem VLV o servidor devolveria tudo de uma vez.
+            controls.append(RequestControl(oid: SearchControls.vlvRequest, value: SearchControls.vlvValue(vlv), critical: true))
+        }
+        let limit = vlv == nil ? (sizeLimit ?? config.sizeLimit) : 0
+        let pageSize = (vlv == nil && paged && supportsPaging && config.pageSize > 0) ? config.pageSize : 0
         let timeout = config.timeoutSeconds
+        let deref = options.derefAliases.rawValue, timeLimit = options.timeLimit, typesOnly = options.typesOnly
+        let sortKeys = options.sortKeys
+        let allControls = controls
         // busy/unavailable (RFC 4511) são transitórios: o OpenLDAP, por exemplo, devolve busy para
         // buscas paginadas em andamento enquanto aplica uma alteração no cn=config.
         var attempt = 0
         while true {
             do {
                 return try await run { ld in
+                    var d = Int32(deref)
+                    ldap_set_option(ld, LDAP_OPT_DEREF, &d)
+                    defer { var never = Int32(LDAP_DEREF_NEVER); ldap_set_option(ld, LDAP_OPT_DEREF, &never) }
                     var r = try Self.doSearch(ld, base: base, scope: scope, filter: filter, attributes: attributes,
-                                              sizeLimit: limit, pageSize: pageSize, timeout: timeout, controls: controls)
-                    r.entries = try Self.completeRanges(ld, r.entries, timeout: timeout)
+                                              sizeLimit: limit, pageSize: pageSize, timeout: timeout, controls: allControls,
+                                              timeLimit: timeLimit, typesOnly: typesOnly)
+                    if !typesOnly { r.entries = try Self.completeRanges(ld, r.entries, timeout: timeout) }
+                    if !sortKeys.isEmpty && r.sort?.ok != true && r.vlv == nil {
+                        r.entries = SearchControls.sortLocally(r.entries, by: sortKeys)
+                        r.sortedLocally = true
+                    }
                     return r
                 }
             } catch let e as LDAPError where (e.code == LDAP_BUSY || e.code == LDAP_UNAVAILABLE) && attempt < 3 {
                 attempt += 1
                 try await Task.sleep(nanoseconds: UInt64(attempt) * 200_000_000)
+            } catch let e as LDAPError where vlv == nil && !sortKeys.isEmpty
+                        && [LDAP_INAPPROPRIATE_MATCHING, LDAP_UNAVAILABLE_CRITICAL_EXTENSION, LDAP_UNWILLING_TO_PERFORM].contains(e.code) {
+                // Alguns servidores (ex.: OpenLDAP sem regra de ordenação para o atributo) recusam a busca
+                // inteira mesmo com o controle não crítico: repete sem ordenação e ordena no app.
+                var plain = options
+                plain.sortKeys = []
+                var r = try await search(base: base, scope: scope, filter: filter, attributes: attributes, sizeLimit: sizeLimit,
+                                         paged: paged, controls: controls.filter { $0.oid != SearchControls.sortRequest
+                                             && !operationControls.contains($0) },
+                                         options: plain)
+                r.entries = SearchControls.sortLocally(r.entries, by: sortKeys)
+                r.sortedLocally = true
+                r.sort = SortResponse(result: Int(e.code), attribute: nil)
+                return r
             }
         }
     }
 
     private static func doSearch(
         _ ld: OpaquePointer, base: String, scope: LDAPScope, filter: String, attributes: [String],
-        sizeLimit: Int, pageSize: Int, timeout: Int, controls: [RequestControl] = []
+        sizeLimit: Int, pageSize: Int, timeout: Int, controls: [RequestControl] = [],
+        timeLimit: Int = 0, typesOnly: Bool = false
     ) throws -> LDAPSearchResult {
+        var sortResponse: SortResponse?
+        var vlvResponse: VLVResponse?
+        var timeLimitExceeded = false
         // Controles extras da requisição (ex.: Get Effective Rights), repetidos em cada página.
         let extraCtrls = try makeControls(ld, controls)
         defer { extraCtrls.forEach { ldap_control_free($0) } }
@@ -414,22 +451,24 @@ public final class LDAPConnection: @unchecked Sendable {
 
             var serverCtrls: [UnsafeMutablePointer<LDAPControl>?] = extraCtrls + (pageCtrl.map { [$0] } ?? []) + [nil]
             var res: OpaquePointer? = nil
-            var tv = timeval(tv_sec: timeout * 4, tv_usec: 0)
+            // O timeout também vai ao servidor como limite de tempo da busca.
+            var tv = timeval(tv_sec: timeLimit > 0 ? timeLimit : timeout * 4, tv_usec: 0)
             // Com paginação os parâmetros precisam ser idênticos em todas as páginas (RFC 2696),
             // então o limite é aplicado no cliente; sem paginação, o servidor aplica o limite.
             let serverLimit = pageCtrl == nil ? sizeLimit : 0
             let rc = serverCtrls.withUnsafeMutableBufferPointer { ctrls in
-                ldap_search_ext_s(ld, base, scope.rawValue, filter, attrs.pointer, 0,
+                ldap_search_ext_s(ld, base, scope.rawValue, filter, attrs.pointer, typesOnly ? 1 : 0,
                                   ctrls.count == 1 ? nil : ctrls.baseAddress, nil, &tv,
                                   Int32(serverLimit), &res)
             }
             defer { if res != nil { ldap_msgfree(res) } }
 
             if rc != LDAP_SUCCESS && rc != LDAP_SIZELIMIT_EXCEEDED && rc != LDAP_PARTIAL_RESULTS
-                && rc != LDAP_REFERRAL {
+                && rc != LDAP_REFERRAL && rc != LDAP_TIMELIMIT_EXCEEDED {
                 throw error(ld, rc)
             }
             if rc == LDAP_SIZELIMIT_EXCEEDED { truncated = true }
+            if rc == LDAP_TIMELIMIT_EXCEEDED { truncated = true; timeLimitExceeded = true }
             guard let res else { break }
             if rc == LDAP_REFERRAL {
                 // A base está em outro servidor: as URLs vêm no resultado.
@@ -447,10 +486,19 @@ public final class LDAPConnection: @unchecked Sendable {
             referrals.append(contentsOf: parseReferences(ld, res))
 
             if cookie != nil { ber_bvfree(cookie); cookie = nil }
+            var errcode: Int32 = 0
+            var retCtrls: UnsafeMutablePointer<UnsafeMutablePointer<LDAPControl>?>? = nil
+            ldap_parse_result(ld, res, &errcode, nil, nil, nil, &retCtrls, 0)
+            defer { if retCtrls != nil { ldap_controls_free(retCtrls) } }
+            if let retCtrls {
+                func value(_ oid: String) -> Data? {
+                    guard let c = ldap_control_find(oid, retCtrls, nil), let v = c.pointee.ldctl_value.bv_val else { return nil }
+                    return Data(bytes: v, count: Int(c.pointee.ldctl_value.bv_len))
+                }
+                if let v = value(SearchControls.sortResponse) { sortResponse = SearchControls.parseSortResponse(v) }
+                if let v = value(SearchControls.vlvResponse) { vlvResponse = SearchControls.parseVLVResponse(v) }
+            }
             if pageSize > 0 && !truncated {
-                var errcode: Int32 = 0
-                var retCtrls: UnsafeMutablePointer<UnsafeMutablePointer<LDAPControl>?>? = nil
-                ldap_parse_result(ld, res, &errcode, nil, nil, nil, &retCtrls, 0)
                 if let retCtrls {
                     if let pc = ldap_control_find(LDAP_CONTROL_PAGEDRESULTS, retCtrls, nil) {
                         var count: ber_int_t = 0
@@ -461,7 +509,6 @@ public final class LDAPConnection: @unchecked Sendable {
                         }
                         if newCookie.bv_val != nil { ber_memfree(newCookie.bv_val) }
                     }
-                    ldap_controls_free(retCtrls)
                 }
             }
             if sizeLimit > 0 && entries.count >= sizeLimit && (cookie != nil || entries.count > sizeLimit) {
@@ -484,7 +531,11 @@ public final class LDAPConnection: @unchecked Sendable {
             }
         } while cookie != nil
 
-        return LDAPSearchResult(entries: entries, truncated: truncated, referrals: referrals, referral: referral)
+        var result = LDAPSearchResult(entries: entries, truncated: truncated, referrals: referrals, referral: referral)
+        result.sort = sortResponse
+        result.vlv = vlvResponse
+        result.timeLimitExceeded = timeLimitExceeded
+        return result
     }
 
     /// Cria os controles LDAP (o chamador libera com ldap_control_free).

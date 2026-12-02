@@ -10,6 +10,7 @@ struct SearchView: View {
     @ViewState private var newName = ""
     @ViewState private var selection = Set<LDAPEntry.ID>()
     @ViewState private var batch = false
+    @ViewState private var showAdvanced = false
 
     /// Linha da tabela: resultado desta conexão ou de um servidor seguido por referral.
     struct SearchRow: Identifiable {
@@ -24,6 +25,15 @@ struct SearchView: View {
 
     private var rows: [SearchRow] { session.searchResults.map { SearchRow(entry: $0, server: nil) } + remoteRows }
 
+    private var sortNote: String {
+        if session.searchTimeLimitExceeded { return " — limite de tempo" }
+        guard !session.searchParams.options.sortKeys.isEmpty, session.searchVLV == nil else { return "" }
+        if session.searchSortedLocally {
+            return session.searchSort == nil ? " · ordenado no app (servidor sem ordenação)" : " · ordenado no app (servidor recusou: \(session.searchSort!.result))"
+        }
+        return session.searchSort?.ok == true ? " · ordenado no servidor" : ""
+    }
+
     private var columns: [String] {
         session.searchParams.attributes
             .split(whereSeparator: { $0 == "," || $0 == " " })
@@ -37,6 +47,7 @@ struct SearchView: View {
                 form
                 Divider()
                 results
+                if session.searchVLV != nil { Divider(); vlvBar }
             }
             .frame(minHeight: 260, maxHeight: .infinity, alignment: .top)
 
@@ -53,6 +64,101 @@ struct SearchView: View {
             if session.searchParams.base.isEmpty {
                 session.searchParams.base = session.roots.first { !$0.isRootDSE }?.dn ?? ""
             }
+        }
+    }
+
+    private var sortKey: Binding<String> {
+        Binding(get: { session.searchParams.options.sortKeys.first?.attribute ?? "" },
+                set: { v in
+                    if v.isEmpty { session.searchParams.options.sortKeys = [] }
+                    else if session.searchParams.options.sortKeys.isEmpty { session.searchParams.options.sortKeys = [SortKey(v)] }
+                    else { session.searchParams.options.sortKeys[0].attribute = v }
+                })
+    }
+
+    private var sortReverse: Binding<Bool> {
+        Binding(get: { session.searchParams.options.sortKeys.first?.reverse ?? false },
+                set: { v in if !session.searchParams.options.sortKeys.isEmpty { session.searchParams.options.sortKeys[0].reverse = v } })
+    }
+
+    private var vlvOn: Binding<Bool> {
+        Binding(get: { session.searchParams.options.vlvPageSize > 0 },
+                set: { session.searchParams.options.vlvPageSize = $0 ? 100 : 0 })
+    }
+
+    @ViewBuilder
+    private var advanced: some View {
+        field("Aliases") {
+            Picker("", selection: $session.searchParams.options.derefAliases) {
+                ForEach(AliasDereferencing.allCases) { Text($0.label).tag($0) }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 200)
+            .help("Desreferenciar entradas alias (objectClass alias / aliasedObjectName)")
+            Text("Tempo (s)").foregroundStyle(.secondary).fixedSize()
+            TextField("0", value: $session.searchParams.options.timeLimit, format: .number.grouping(.never))
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 50)
+                .help("Limite de tempo no servidor (0 = sem limite)")
+            Toggle("Só nomes de atributos", isOn: $session.searchParams.options.typesOnly)
+                .toggleStyle(.checkbox)
+                .fixedSize()
+                .help("Pede ao servidor só os nomes dos atributos, sem valores (typesOnly)")
+            Spacer(minLength: 0)
+        }
+        field("Ordenar") {
+            TextField("atributo (ex.: cn, sn)", text: sortKey)
+                .textFieldStyle(.roundedBorder)
+                .frame(minWidth: 100, maxWidth: 170)
+            Toggle("Decrescente", isOn: sortReverse)
+                .toggleStyle(.checkbox)
+                .fixedSize()
+                .disabled(session.searchParams.options.sortKeys.isEmpty)
+            Toggle("Páginas no servidor (VLV)", isOn: vlvOn)
+                .toggleStyle(.checkbox)
+                .fixedSize()
+                .help("Virtual List View: o servidor entrega só uma página dos resultados ordenados, com o total")
+            if session.searchParams.options.vlvPageSize > 0 {
+                TextField("100", value: $session.searchParams.options.vlvPageSize, format: .number.grouping(.never))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 50)
+                    .help("Entradas por página")
+            }
+            Spacer(minLength: 0)
+            if !session.searchParams.options.isDefault {
+                Button { session.searchParams.options = SearchOptions() } label: {
+                    Label("Voltar ao padrão", systemImage: "arrow.counterclockwise").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help("Voltar as opções avançadas ao padrão")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var vlvBar: some View {
+        if let v = session.searchVLV, session.searchParams.options.vlvPageSize > 0 {
+            let size = session.searchParams.options.vlvPageSize
+            let first = session.searchResults.isEmpty ? 0 : v.targetPosition
+            let last = session.searchResults.isEmpty ? 0 : v.targetPosition + session.searchResults.count - 1
+            HStack(spacing: 8) {
+                Button { Task { await session.runSearch(vlvOffset: 1) } } label: { Image(systemName: "backward.end.fill") }
+                    .disabled(first <= 1).help("Primeira página")
+                Button { Task { await session.runSearch(vlvOffset: max(1, first - size)) } } label: { Image(systemName: "chevron.left") }
+                    .disabled(first <= 1).help("Página anterior")
+                Text(v.contentCount > 0 ? "Entradas \(first)–\(last) de \(v.contentCount)" : "Entradas \(first)–\(last)")
+                    .font(.callout.monospacedDigit())
+                Button { Task { await session.runSearch(vlvOffset: last + 1) } } label: { Image(systemName: "chevron.right") }
+                    .disabled(v.contentCount > 0 && last >= v.contentCount).help("Próxima página")
+                Button { Task { await session.runSearch(vlvOffset: max(1, v.contentCount - size + 1)) } } label: { Image(systemName: "forward.end.fill") }
+                    .disabled(v.contentCount == 0 || last >= v.contentCount).help("Última página")
+                Spacer()
+                Text("Ordenado no servidor por \(session.searchParams.options.sortKeys.first?.attribute ?? "cn")")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .disabled(session.searchRunning)
+            .padding(.horizontal, 12).padding(.vertical, 6)
         }
     }
 
@@ -129,8 +235,17 @@ struct SearchView: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 64)
                     .help("Limite de resultados (0 = sem limite)")
+                Button {
+                    showAdvanced.toggle()
+                } label: {
+                    Label(session.searchParams.options.isDefault ? "Opções avançadas" : "Opções avançadas •",
+                          systemImage: showAdvanced ? "chevron.down" : "chevron.right")
+                }
+                .buttonStyle(.borderless)
+                .help("Aliases, limite de tempo, ordenação e navegação VLV")
                 Spacer(minLength: 0)
             }
+            if showAdvanced { advanced }
             HStack(spacing: 8) {
                 Spacer().frame(width: 62)
                 Button {
@@ -146,7 +261,7 @@ struct SearchView: View {
                     SearchReferralsButton(session: session)
                 }
                 if !session.searchResults.isEmpty || session.searchTruncated || !remoteRows.isEmpty {
-                    Text("\(session.searchResults.count) resultado(s)\(remoteRows.isEmpty ? "" : " + \(remoteRows.count) via referral")\(session.searchTruncated ? " — limite" : "") · \(String(format: "%.2f", session.searchDuration)) s")
+                    Text("\(session.searchResults.count) resultado(s)\(remoteRows.isEmpty ? "" : " + \(remoteRows.count) via referral")\(sortNote)\(session.searchTruncated && !session.searchTimeLimitExceeded ? " — limite" : "") · \(String(format: "%.2f", session.searchDuration)) s")
                         .foregroundStyle(session.searchTruncated ? .orange : .secondary)
                         .font(.callout)
                         .lineLimit(1)

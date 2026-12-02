@@ -21,6 +21,7 @@ mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os pain�
 | **Importar e exportar conexões** | Arquivo próprio (.json, sem senhas) e o `connections.xml` do Apache Directory Studio, nos dois sentidos; importação com prévia, aviso do que não se converte e detecção de conexões já existentes |
 | **Troca de senha** | Operação Password Modify (RFC 3062) com o controle de política de senha: trocar a própria senha (com a senha atual, atualizando a conexão e o Keychain), redefinir a de outra conta ou deixar o servidor gerar uma; recusas da política explicadas (curta, repetida, fraca…) |
 | **Operações em lote** | Sobre os resultados de uma busca (todos ou os selecionados): substituir, adicionar ou remover valores com marcadores por entrada (`{uid}`, `{rdn}`, `{dn}`), com prévia em LDIF, ou excluir as entradas (opcionalmente com as subárvores); progresso, interrupção e relatório de erros |
+| **Busca avançada** | Desreferenciação de aliases, limite de tempo, só nomes de atributos, ordenação no servidor (Server Side Sort, com ordenação no app quando o servidor não suporta) e navegação por páginas no servidor (VLV) com o total de entradas; opções guardadas no histórico e nas buscas salvas |
 | **Comparar entradas** | Marque uma entrada como A e compare com outra, inclusive de outra conexão; diferenças por atributo e valor, filtros (só diferenças, ignorar maiúsculas, operacionais) e cópia de atributos A→B ou B→A com prévia em LDIF |
 | **Favoritos** | Marque entradas com a estrela (⌘D) ou pelo menu da árvore; ficam no topo da árvore, por conexão, e acompanham renomeações/movimentações feitas no app |
 | **Esquema** | Navegador de object classes, tipos de atributo, sintaxes e regras de comparação, com links entre definições, herança de MUST, subclasses e "usado por" |
@@ -263,6 +264,31 @@ múltipla).
 
 ![Operação em lote](docs/screenshot-lote.jpg)
 
+## Opções de busca avançadas
+
+Na aba **Busca**, **Opções avançadas** (ao lado do limite) abre:
+
+- **Aliases:** nunca, ao buscar (abaixo da base), ao localizar a base ou sempre (desreferenciação
+  de entradas `alias`/`aliasedObjectName`).
+- **Tempo (s):** limite de tempo no servidor; quando ele é atingido, os resultados parciais
+  aparecem com o aviso "limite de tempo".
+- **Só nomes de atributos:** o servidor devolve só os nomes, sem valores (*typesOnly*).
+- **Ordenar:** atributo e ordem decrescente, pelo controle **Server Side Sort** (RFC 2891). Quando
+  o atributo não tem regra ORDERING no schema (ex.: `cn` e `uid` no OpenLDAP), o app pede a regra
+  certa, deduzida da regra de igualdade (`caseIgnoreOrderingMatch`…). Se o servidor não ordenar ou
+  recusar, o app repete a busca sem o controle e ordena os resultados, e o total indica "ordenado no
+  servidor" ou "ordenado no app".
+- **Páginas no servidor (VLV):** com *Virtual List View* o servidor entrega uma página de cada vez
+  dos resultados ordenados (100 por padrão), com o total; a barra abaixo da tabela navega para a
+  primeira, anterior, próxima e última página ("Entradas 101–200 de 1.201"). Útil em diretórios
+  grandes, onde buscar tudo seria lento. O servidor precisa oferecer VLV (no OpenLDAP, o overlay
+  `sssvlv`; o AD e o 389-DS já oferecem).
+
+As opções ficam no histórico e nas buscas salvas; o ponto em "Opções avançadas •" indica que há
+alguma diferente do padrão.
+
+![Busca ordenada com VLV](docs/screenshot-busca-avancada.jpg)
+
 ## Comparar entradas
 
 1. Na entrada de referência, use **Marcar como A para comparação** (menu LDAP ⇧⌘K, botão
@@ -404,6 +430,7 @@ docker run -d --name ldap-teste -p 3389:389 -e LDAP_DOMAIN=example.org -e LDAP_A
 LDAP_IT=1 ./scripts/test.sh
 ```
 
+O teste de opções de busca liga o overlay `sssvlv` (ordenação e VLV no servidor) da mesma forma.
 O teste de troca de senha liga o overlay `ppolicy` nesse servidor (pelo `cn=admin,cn=config`, sem
 política padrão: só a conta de teste, que aponta para a política criada pelo teste, é afetada).
 

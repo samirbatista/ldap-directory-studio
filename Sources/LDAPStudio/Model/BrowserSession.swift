@@ -112,6 +112,12 @@ final class BrowserSession: Identifiable {
     var currentReferral: [String] = []
     /// Servidor de onde a entrada mostrada foi lida, quando veio seguindo um referral (somente leitura).
     var currentEntryOrigin: String?
+    /// Como o servidor tratou a ordenação e a navegação VLV da última busca.
+    var searchSortedLocally = false
+    var searchSort: SortResponse?
+    var searchVLV: VLVResponse?
+    var searchVLVOffset = 1
+    var searchTimeLimitExceeded = false
     /// Referrals da última busca e resultados obtidos ao segui-los.
     var searchReferrals: [String] = []
     var searchFollowed: [FollowedReferral] = []
@@ -492,17 +498,50 @@ final class BrowserSession: Identifiable {
 
     // MARK: - Busca
 
-    func runSearch() async {
+    /// Opções com as regras de ordenação deduzidas do schema (atributos sem ORDERING, como cn no OpenLDAP).
+    func effectiveOptions(_ o: SearchOptions) -> SearchOptions {
+        var o = o
+        o.sortKeys = o.sortKeys.filter { !$0.attribute.trimmingCharacters(in: .whitespaces).isEmpty }.map { k in
+            var k = k
+            k.attribute = k.attribute.trimmingCharacters(in: .whitespaces)
+            if (k.orderingRule ?? "").isEmpty { k.orderingRule = schema.orderingRule(for: k.attribute) }
+            return k
+        }
+        if o.vlvPageSize > 0 && o.sortKeys.isEmpty {
+            // VLV exige ordenação: usa o primeiro atributo pedido, ou cn.
+            let attr = searchParams.attributeList.first { $0 != "*" && $0 != "+" && $0 != "1.1" } ?? "cn"
+            o.sortKeys = [SortKey(attr, orderingRule: schema.orderingRule(for: attr))]
+        }
+        return o
+    }
+
+    /// Página VLV a partir da posição `offset` (1 = primeira).
+    func runSearch(vlvOffset: Int) async {
+        searchVLVOffset = max(1, vlvOffset)
+        await runSearch(keepVLVPosition: true)
+    }
+
+    func runSearch(keepVLVPosition: Bool = false) async {
         let p = searchParams
         searchRunning = true
         defer { searchRunning = false }
         let attrs = p.attributes.split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
+        let options = effectiveOptions(p.options)
+        if !keepVLVPosition { searchVLVOffset = 1 }
+        let vlv = options.vlvPageSize > 0
+            ? VLVRequest(offset: searchVLVOffset, count: options.vlvPageSize, contextID: keepVLVPosition ? searchVLV?.contextID : nil)
+            : nil
         let start = Date()
         do {
             let r = try await connection.search(base: p.base, scope: p.scope, filter: p.filter,
-                                                attributes: attrs.isEmpty ? ["*"] : attrs, sizeLimit: p.sizeLimit)
+                                                attributes: attrs.isEmpty ? ["*"] : attrs, sizeLimit: p.sizeLimit,
+                                                options: options, vlv: vlv)
             searchResults = r.entries
             searchTruncated = r.truncated
+            searchSortedLocally = r.sortedLocally
+            searchSort = r.sort
+            searchVLV = r.vlv
+            searchTimeLimitExceeded = r.timeLimitExceeded
             searchReferrals = config.referralHandling == .ignore ? [] : r.referrals + r.referral
             searchFollowed = []
             if config.referralHandling == .follow && !searchReferrals.isEmpty {
@@ -514,10 +553,18 @@ final class BrowserSession: Identifiable {
                 if let id = self.activeSavedSearchID, lib.searches.first(where: { $0.id == id })?.spec == p { lib.markRun(id) }
             }
             addLog(.search, "base: \(p.base)\nescopo: \(p.scope.label)\nfiltro: \(p.filter)\natributos: \(p.attributes)\n# \(r.entries.count) resultado(s)\(r.truncated ? " (truncado)" : "") em \(String(format: "%.2f", searchDuration))s")
+        } catch let e as LDAPError where e.code == 12 && vlv != nil {
+            // unavailableCriticalExtension: o servidor não tem VLV (ou não ordena por esse atributo).
+            searchResults = []
+            searchVLV = nil
+            report(LDAPError(code: e.code, message: e.message,
+                             diagnostic: [e.diagnostic, "O servidor não oferece navegação VLV para esta busca (no OpenLDAP é o overlay sssvlv). Desligue \"Paginar no servidor (VLV)\"."]
+                                .compactMap { $0 }.joined(separator: " — ")))
         } catch {
             searchResults = []
             searchReferrals = []
             searchFollowed = []
+            searchVLV = nil
             report(error)
         }
     }

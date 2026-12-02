@@ -323,6 +323,14 @@ public struct LDAPSearchResult: Sendable {
     public var referral: [String] = []
     /// Resultados obtidos seguindo referrals automaticamente.
     public var followed: [FollowedReferral] = []
+    /// Resposta do controle de ordenação (nil = o servidor não respondeu, ex.: sem suporte).
+    public var sort: SortResponse?
+    /// O servidor não ordenou e o app ordenou os resultados.
+    public var sortedLocally = false
+    /// Resposta do controle VLV (posição e total).
+    public var vlv: VLVResponse?
+    /// A busca parou no limite de tempo.
+    public var timeLimitExceeded = false
 
     public init(entries: [LDAPEntry], truncated: Bool, referrals: [String], referral: [String] = []) {
         self.entries = entries; self.truncated = truncated; self.referrals = referrals; self.referral = referral
