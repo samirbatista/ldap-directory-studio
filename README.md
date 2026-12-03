@@ -1,17 +1,30 @@
 <p align="center"><img src="docs/icon.png" width="128" alt="Ícone do LDAP Directory Studio"></p>
 
-# LDAP Directory Studio — cliente LDAP nativo para macOS
+# LDAP Directory Studio — cliente LDAP nativo para macOS e Windows
 
-Navegador e editor de diretórios LDAP escrito em **Swift + SwiftUI**, inspirado no fluxo de
-trabalho do [Apache Directory Studio](https://github.com/apache/directory-studio) (Java/Eclipse RCP),
-mas nativo para Mac: sem JVM, inicia instantaneamente, usa o Keychain e os painéis do sistema.
+[![CI](https://github.com/samirbatista/ldap-directory-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/samirbatista/ldap-directory-studio/actions/workflows/ci.yml)
+
+Navegador e editor de diretórios LDAP escrito em **Swift**, inspirado no fluxo de trabalho do
+[Apache Directory Studio](https://github.com/apache/directory-studio) (Java/Eclipse RCP), mas
+**nativo em cada sistema**: sem JVM, inicia instantaneamente e usa os recursos do próprio sistema
+(no Mac, Keychain, Kerberos e painéis do macOS). A lógica de LDAP é uma só, compartilhada entre os
+sistemas; cada um tem a sua interface e a sua integração com o sistema operacional.
+
+| Sistema | Situação |
+|---|---|
+| **macOS** 14+ (Apple Silicon e Intel) | ✅ App disponível, SwiftUI |
+| **Windows** (x64) | 🚧 Em desenvolvimento: a lógica compartilhada (`LDAPCore`) já compila e passa nos testes no Windows; faltam a conexão (`wldap32`) e a interface. Veja o [roteiro](#roteiro-multiplataforma). |
+| **Linux** | Sem app; a biblioteca (`LDAPKit`) compila e é testada no CI |
 
 ![Editor de entradas](docs/screenshot-entrada.jpg)
 
 ## Baixar
 
 **[⬇ Baixar a versão mais recente](https://github.com/samirbatista/ldap-directory-studio/releases)** —
-na página da versão, em *Assets*, baixe o arquivo **`.dmg`**.
+na página da versão, em *Assets*, baixe o arquivo do seu sistema. Hoje há só o do macOS
+(**`…-macOS.dmg`**); quando houver app para Windows, ele virá na mesma release (**`…-Windows-x64.msi`**).
+
+### macOS
 
 1. Abra o `.dmg` e arraste **LDAP Directory Studio** para **Aplicativos**.
 2. Na primeira abertura o macOS bloqueia o app, porque ele ainda não é assinado com um Developer ID
@@ -19,7 +32,7 @@ na página da versão, em *Assets*, baixe o arquivo **`.dmg`**.
    Mesmo Assim** (ou rode `xattr -dr com.apple.quarantine "/Applications/LDAP Directory Studio.app"`).
 
 Requisitos: macOS 14 (Sonoma) ou mais recente, Apple Silicon ou Intel. Para compilar a partir do
-código, veja [Compilar e executar](#compilar-e-executar).
+código, veja [Compilar e testar](#compilar-e-testar).
 
 ### Atualizações
 
@@ -34,6 +47,10 @@ as versões finais. Builds de desenvolvimento não verificam ao abrir.
 ![Janela do DMG](docs/screenshot-dmg.jpg)
 
 ## Funcionalidades
+
+O que está abaixo é o app do macOS. O app do Windows vai usar a mesma lógica (`LDAPCore`), então as
+funções de LDAP serão as mesmas; o que muda é a integração com o sistema: credenciais (Credential
+Manager em vez do Keychain), certificados (repositório do Windows) e Kerberos (SSPI em vez do GSS).
 
 | Área | O que faz |
 |---|---|
@@ -453,15 +470,59 @@ Sources/
     Views/            sidebar, árvore, editor, busca, esquema, log, folhas de diálogo
 ```
 
-O protocolo LDAP usa a `libldap` que já vem com o macOS (`import ldap`), e o SASL/Kerberos usa o
-Cyrus SASL (`/usr/lib/sasl2`) e o `GSS.framework` do sistema. No macOS não há dependências externas
-no binário: o pacote `swift-crypto` é declarado só para Linux/Windows (o SwiftPM o baixa ao resolver
-o pacote, mas ele não é compilado nem ligado no Mac). O app (`LDAPStudio`) só existe no macOS; o
-`LDAPKit` roda também no Linux (com `libldap-dev` e `libsasl2-dev`); no Windows, por enquanto, só o
-`LDAPCore` — não há OpenLDAP para o Swift do Windows (MSVC), e a conexão lá vai usar a `wldap32`.
-O CI (`.github/workflows/ci.yml`) compila e testa nos três sistemas. As configurações ficam em `~/Library/Application Support/LDAPStudio/connections.json`.
+| Camada | macOS | Linux | Windows |
+|---|---|---|---|
+| `LDAPCore` | ✅ | ✅ | ✅ (testado no CI) |
+| Conexão LDAP | `libldap` do sistema | OpenLDAP (`libldap-dev`) | 🚧 `wldap32` do sistema |
+| SASL | Cyrus SASL do sistema | Cyrus SASL (`libsasl2-dev`) | 🚧 SSPI / a definir |
+| Kerberos | `GSS.framework` | — | 🚧 SSPI (Negotiate) |
+| Certificados e validação TLS | Keychain, `SecTrust` | — | 🚧 repositório do Windows (CryptoAPI/CNG) |
+| Senhas salvas | Keychain | — | 🚧 Credential Manager |
+| Interface | SwiftUI (`LDAPStudio`) | — | 🚧 a definir |
 
-## Compilar e executar
+No Windows não há OpenLDAP para o Swift (que usa o ABI do MSVC: o port `openldap` do vcpkg exclui o
+Windows), por isso a conexão lá vai usar a `wldap32`, que já vem com o sistema. No macOS não há
+dependências externas no binário: o pacote `swift-crypto` é declarado só para Linux e Windows (o
+SwiftPM o baixa ao resolver o pacote, mas ele não é compilado nem ligado no Mac).
+
+As configurações do app do macOS ficam em `~/Library/Application Support/LDAPStudio/connections.json`.
+
+### Onde colocar código novo
+
+- **Lógica de LDAP que não fala com o servidor** (parsing, validação, planos de alteração, formatos)
+  → `Sources/LDAPCore`, com testes em `Tests/LDAPCoreTests`. Sem `import` de APIs da Apple nem da
+  libldap: o CI compila e testa esse módulo também no Windows.
+- **Operações que usam a conexão** → `Sources/LDAPKit/Operations`, como extensão de `LDAPConnection`
+  ou do tipo do `LDAPCore`; testes de integração em `Tests/LDAPKitTests`.
+- **O que depende do sistema operacional** → `Sources/LDAPKit/Platform/<sistema>/`, mantendo a mesma
+  API em todos (sistemas sem implementação ficam em `Unsupported/` e devem falhar com erro claro,
+  nunca aceitar sem validar).
+- **Interface** → no app de cada sistema. Regras de negócio não ficam na interface: se a mesma regra
+  vai valer no Windows, ela pertence ao `LDAPCore`.
+
+## Roteiro multiplataforma
+
+Um só repositório e uma só versão para todos os sistemas: cada release traz um anexo por sistema.
+
+- [x] Camada de plataforma: o que depende do macOS isolado em `LDAPKit/Platform/Darwin`
+- [x] `LDAPCore`: lógica pura separada da conexão, compilando em macOS, Linux e Windows
+- [x] CI em macOS, Linux e Windows ([`ci.yml`](.github/workflows/ci.yml))
+- [x] Release gerada pelo GitHub Actions e criada como rascunho ([`release.yml`](.github/workflows/release.yml))
+- [ ] Conexão LDAP no Windows sobre a `wldap32` (mesma API do `LDAPConnection`)
+- [ ] Integração com o Windows: Credential Manager, certificados, SSPI/Kerberos
+- [ ] Interface do Windows (tecnologia a definir)
+- [ ] Instalador `.msi` com o runtime do Swift, no mesmo `release.yml`
+- [ ] Atualizador escolhendo o anexo do próprio sistema (`-macOS.dmg` / `-Windows-x64.msi`)
+- [ ] Assinatura de código (Developer ID no macOS, certificado de código no Windows)
+
+## Compilar e testar
+
+O pacote declara módulos diferentes em cada sistema: no macOS, tudo (app incluído); no Linux, o
+`LDAPKit` e o `LDAPCore`; no Windows, por enquanto, só o `LDAPCore`. Os testes estão em dois alvos:
+`LDAPCoreTests` (lógica pura, roda em todos os sistemas) e `LDAPKitTests` (conexão, plataforma e
+integração).
+
+### macOS
 
 Requer macOS 14+ e Swift 6 (basta o Command Line Tools; Xcode é opcional).
 
@@ -472,15 +533,49 @@ open "build/LDAP Directory Studio.app"
 
 Para desenvolvimento: `swift run LDAPStudio`.
 
-## Testes
-
 ```bash
-./scripts/test.sh                            # testes unitários (DN, LDIF, schema, hashes)
+./scripts/test.sh               # testes unitários dos dois alvos
 ```
 
 `scripts/test.sh` compila os testes e roda `swift test --skip-build`, repetindo a compilação quando
 ocorre um bug intermitente do build system padrão com o Command Line Tools (*"plugin for module
-'TestingMacros' not found"*: às vezes o plugin fica de fora da lista de plugins resolvidos).
+'TestingMacros' not found"*: às vezes o plugin fica de fora da lista de plugins resolvidos). Com o
+Xcode instalado, `swift test` direto funciona.
+
+### Linux
+
+Swift 6.2+ e os pacotes de desenvolvimento do OpenLDAP e do Cyrus SASL (Debian/Ubuntu):
+
+```bash
+sudo apt-get install libldap-dev libsasl2-dev
+swift build && swift test
+```
+
+Ou, sem instalar nada além do Docker, com a mesma imagem do CI (o `--scratch-path` mantém o build do
+Linux fora do `.build` do Mac):
+
+```bash
+docker run --rm -v "$PWD":/src -w /src swift:6.2-noble bash -c \
+  'apt-get update -qq && apt-get install -y -qq libldap-dev libsasl2-dev && swift test --scratch-path /tmp/build'
+```
+
+### Windows
+
+[Swift 6.2 para Windows](https://www.swift.org/install/windows/) com o Visual Studio 2022 (MSVC). O
+Visual Studio 18 ainda não serve: a biblioteca C++ dele exige um Clang mais novo do que o do Swift 6.2.
+
+```powershell
+swift build
+swift test
+```
+
+### Integração contínua
+
+O [`ci.yml`](.github/workflows/ci.yml) roda build e testes em cada push na `main` e em cada pull
+request: macOS (pacote inteiro), Linux (container `swift:6.2-noble`) e Windows (`windows-2022`, só
+`LDAPCore`). Os testes de integração abaixo não rodam no CI: precisam dos servidores de teste.
+
+### Testes de integração
 
 Testes de integração contra um OpenLDAP em Docker:
 
@@ -536,6 +631,8 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
 
 ## Observações
 
+Sobre o app do macOS:
+
 - O SDK atual declara `@State` também como macro, e o plugin dela não vem no Command Line Tools;
   por isso o app usa o alias `@ViewState` (ver `Sources/LDAPStudio/ViewState.swift`).
 - Para assinar com uma identidade estável: `CODESIGN_IDENTITY="<nome>" ./scripts/build-app.sh`.
@@ -544,8 +641,8 @@ de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servid
   no app como "O macOS não liberou a senha…" com o código do erro. Com uma assinatura estável (Developer ID),
   "Sempre permitir" passa a valer. A leitura do Keychain é feita fora da main thread.
 - A `libldap` do sistema é marcada como *deprecated* pela Apple (gera avisos de compilação), mas
-  continua presente e funcional. A camada `LDAPKit` isola esse uso caso no futuro se queira trocar
-  por uma implementação própria do protocolo sobre `Network.framework`.
+  continua presente e funcional. Ela fica só atrás do `LDAPConnection`, então dá para trocá-la no
+  futuro sem mexer no `LDAPCore` nem nas operações.
 
 ## Ainda não implementado (em relação ao Directory Studio)
 
