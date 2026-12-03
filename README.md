@@ -564,13 +564,29 @@ As versões seguem `vMAIOR.MENOR.CORREÇÃO`, com sufixo para pré-releases (`v0
 ./scripts/release.sh v0.2.0
 ```
 
-O script confere se a `main` está limpa e igual à do GitHub, roda os testes, gera o app
-**universal** (Apple Silicon + Intel) com a versão e a tag no `Info.plist` (a tag é o que a
-atualização automática compara com as releases), empacota em
-`dist/` como **`.dmg`** (para instalar arrastando para Aplicativos) e `.zip`, cada um com `.sha256`
-(`scripts/package.sh`), cria a **tag anotada**, envia a tag e cria a **release** no GitHub com os
-arquivos anexados. Tags com sufixo (`-beta`, `-rc.1`) viram
-pré-release; `DRAFT=1 ./scripts/release.sh …` cria a release como rascunho para revisar antes.
+O script confere se a `main` está limpa e igual à do GitHub, roda os testes, cria a **tag
+anotada** e a envia. O envio da tag dispara o workflow [`release.yml`](.github/workflows/release.yml),
+que no GitHub Actions:
+
+1. roda os testes e gera o app **universal** (Apple Silicon + Intel) com a versão e a tag no
+   `Info.plist` (a tag é o que a atualização automática compara com as releases);
+2. empacota como **`.dmg`** (para instalar arrastando para Aplicativos) e `.zip`, cada um com
+   `.sha256` (`scripts/package.sh`);
+3. cria a **release como rascunho**, com os arquivos anexados e as notas. Tags com sufixo
+   (`-beta`, `-rc.1`) viram pré-release.
+4. **Você** revisa o rascunho em *Releases* no GitHub e clica em **Publish release**. Rascunhos não
+   aparecem para o atualizador do app: a versão só chega aos usuários depois de publicada.
+
+Se o workflow falhar, corrija na `main` e rode-o de novo pela aba *Actions* (a reexecução só
+substitui os anexos enquanto a release ainda for rascunho); se for preciso refazer a tag, apague a
+release em rascunho e a tag (`git push origin :refs/tags/v0.2.0 && git tag -d v0.2.0`).
+
+Para testar o empacotamento sem publicar: `UNIVERSAL=1 ./scripts/build-app.sh && ./scripts/package.sh teste`.
+Pull requests que mexem no empacotamento rodam o job do macOS do `release.yml` sem criar release, e
+deixam os pacotes como artefatos da execução.
+
+Quando houver app para Windows, ele entra no mesmo workflow e na mesma release, com o seu próprio
+anexo (`.msi`).
 
 Precisa do [GitHub CLI](https://cli.github.com) autenticado (`gh auth login`).
 

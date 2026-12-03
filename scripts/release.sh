@@ -1,9 +1,12 @@
 #!/bin/zsh
-# Publica uma nova versão no GitHub: testa, gera o .app universal, empacota, cria a tag e a release.
+# Inicia uma nova versão: confere o repositório, roda os testes, cria e envia a tag.
+# O GitHub Actions (.github/workflows/release.yml) gera os pacotes e cria a release como RASCUNHO;
+# revise-a no GitHub e publique. Só depois de publicada ela aparece para o atualizador do app.
 #
 #   ./scripts/release.sh v0.2.0            # versão final
 #   ./scripts/release.sh v0.2.0-beta       # pré-release (qualquer sufixo depois de "-")
-#   DRAFT=1 ./scripts/release.sh v0.2.0    # cria a release como rascunho, para revisar antes
+#
+# Para testar o empacotamento sem publicar nada: UNIVERSAL=1 ./scripts/build-app.sh && ./scripts/package.sh teste
 #
 # Notas da versão: docs/releases/<tag>.md, se existir; senão, os commits desde a tag anterior.
 set -euo pipefail
@@ -20,35 +23,18 @@ fi
 git fetch -q origin --tags
 [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] || { echo "main local difere de origin/main (faça push/pull)." >&2; exit 1; }
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then echo "A tag $TAG já existe." >&2; exit 1; fi
+[[ -f "docs/releases/$TAG.md" ]] || echo "Aviso: sem docs/releases/$TAG.md — as notas serão os commits desde a tag anterior."
 
 # 2. Testes unitários
 ./scripts/test.sh
 
-# 3. Build universal com a versão no Info.plist (o bundle só aceita números: v0.1-beta -> 0.1.0)
-NUM=${TAG#v}; NUM=${NUM%%-*}
-[[ "$NUM" == *.*.* ]] || NUM="$NUM.0"
-UNIVERSAL=1 RELEASE_TAG="$TAG" VERSION="$NUM" BUILD_NUMBER="$(git rev-list --count HEAD)" ./scripts/build-app.sh
-
-# 4. Pacotes (.dmg para instalar arrastando, .zip como alternativa) + checksums
-./scripts/package.sh "$TAG"
-DMG="dist/LDAP-Directory-Studio-$TAG-macOS.dmg"
-ZIP="dist/LDAP-Directory-Studio-$TAG-macOS.zip"
-
-# 5. Notas
-NOTES=$(mktemp)
-if [[ -f "docs/releases/$TAG.md" ]]; then
-  cp "docs/releases/$TAG.md" "$NOTES"
-else
-  PREV=$(git describe --tags --abbrev=0 2>/dev/null || true)
-  { echo "## Mudanças"; echo; git log --no-merges --format='- %s' ${PREV:+$PREV..}HEAD; } > "$NOTES"
-fi
-
-# 6. Tag anotada + release
+# 3. Tag anotada
 git tag -a "$TAG" -m "LDAP Directory Studio $TAG"
+
+# 4. Envio: dispara o workflow de release
 git push origin "$TAG"
-FLAGS=(--title "LDAP Directory Studio $TAG" --notes-file "$NOTES" --verify-tag)
-[[ "$TAG" == *-* ]] && FLAGS+=(--prerelease)
-[[ "${DRAFT:-0}" == "1" ]] && FLAGS+=(--draft)
-gh release create "$TAG" "$DMG" "$DMG.sha256" "$ZIP" "$ZIP.sha256" "${FLAGS[@]}"
-rm -f "$NOTES"
-echo "Publicado: $(gh release view "$TAG" --json url --jq .url)"
+echo
+echo "Tag $TAG enviada. O GitHub Actions vai gerar os pacotes e criar a release como rascunho."
+sleep 5
+gh run list --workflow release.yml --limit 1 --json url --jq '"Acompanhe: " + .[0].url' 2>/dev/null || true
+echo "Depois: revise o rascunho em $(gh repo view --json url --jq .url)/releases e clique em Publish."

@@ -1,0 +1,139 @@
+# Gera os pacotes de uma versão e cria a release do GitHub como RASCUNHO.
+#
+#   ./scripts/release.sh v0.3.0     confere o repositório, roda os testes, cria e envia a tag
+#        → este workflow (push da tag): build do app, .dmg/.zip + .sha256, release em rascunho
+#        → você revisa o rascunho no GitHub e publica. Só então os atualizadores a enxergam.
+#
+# Hoje só há app para macOS. O job do Windows entra aqui quando o app do Windows existir; a
+# release continua uma só, com um anexo por sistema.
+#
+# Em pull requests que mexem no empacotamento, o job do macOS roda como teste (sem criar release)
+# e deixa os pacotes como artefatos da execução.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/build-app.sh
+      - scripts/package.sh
+      - scripts/dmg-dsstore.py
+      - Resources/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # número do build = commits até aqui
+
+      - name: Versão
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+            RELEASE_TAG="$TAG"          # o app verifica atualizações a partir desta versão
+          else
+            TAG="dev-$(git rev-parse --short HEAD)"
+            RELEASE_TAG=""              # build de teste: não verifica atualizações ao abrir
+          fi
+          # O Info.plist só aceita números: v0.1-beta -> 0.1.0
+          NUM=${TAG#v}; NUM=${NUM%%-*}
+          [[ "$NUM" =~ ^[0-9]+(\.[0-9]+)*$ ]] || NUM=0.0.0
+          [[ "$NUM" == *.*.* ]] || NUM="$NUM.0"
+          {
+            echo "tag=$TAG"
+            echo "release_tag=$RELEASE_TAG"
+            echo "number=$NUM"
+            echo "build=$(git rev-list --count HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+      - run: swift --version
+
+      - name: Testes
+        run: swift test
+
+      - name: App universal (arm64 + x86_64)
+        env:
+          UNIVERSAL: "1"
+          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+          VERSION: ${{ steps.version.outputs.number }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build }}
+        run: |
+          ./scripts/build-app.sh
+          lipo -archs "build/LDAP Directory Studio.app/Contents/MacOS/LDAPStudio"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :LDAPStudioReleaseTag' \
+            "build/LDAP Directory Studio.app/Contents/Info.plist"
+
+      - name: Pacotes (.dmg, .zip, .sha256)
+        run: ./scripts/package.sh "${{ steps.version.outputs.tag }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/LDAP-Directory-Studio-${{ steps.version.outputs.tag }}-macOS.*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write  # criar a release e anexar os pacotes
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Conferir checksums
+        working-directory: dist
+        run: |
+          ls -l
+          sha256sum -c *.sha256
+
+      - name: Notas
+        run: |
+          if [[ -f "docs/releases/$TAG.md" ]]; then
+            cp "docs/releases/$TAG.md" notes.md
+          else
+            PREV=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+            { echo "## Mudanças"; echo; git log --no-merges --format='- %s' ${PREV:+$PREV..}"$TAG"; } > notes.md
+          fi
+          cat notes.md
+
+      - name: Release em rascunho
+        run: |
+          FILES=(dist/*)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Reexecução: só substitui os anexos de uma release que ainda é rascunho.
+            [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == "true" ]] || {
+              echo "::error::A release $TAG já foi publicada; não altero os anexos." >&2; exit 1; }
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            FLAGS=(--draft --verify-tag --title "LDAP Directory Studio $TAG" --notes-file notes.md)
+            [[ "$TAG" == *-* ]] && FLAGS+=(--prerelease)
+            gh release create "$TAG" "${FILES[@]}" "${FLAGS[@]}"
+          fi
+          echo "Rascunho: $(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
