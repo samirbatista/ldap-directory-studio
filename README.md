@@ -629,25 +629,6 @@ Para GSSAPI o teste usa o IP da rede local, e não `localhost`/`127.0.0.1`: o ma
 de loopback como o KDC local (realm `LOCAL`). Para usar o app contra esse servidor, abra-o com
 `open --env KRB5_CONFIG="$PWD/build/krb5-test.conf" "build/LDAP Directory Studio.app"`.
 
-## Observações
-
-Sobre o app do macOS:
-
-- O SDK atual declara `@State` também como macro, e o plugin dela não vem no Command Line Tools;
-  por isso o app usa o alias `@ViewState` (ver `Sources/LDAPStudio/ViewState.swift`).
-- Para assinar com uma identidade estável: `CODESIGN_IDENTITY="<nome>" ./scripts/build-app.sh`.
-- Builds de desenvolvimento têm assinatura ad-hoc, que muda a cada compilação: o macOS volta a
-  pedir autorização (diálogo do sistema) para o app ler senhas do Keychain, e uma recusa aparece
-  no app como "O macOS não liberou a senha…" com o código do erro. Com uma assinatura estável (Developer ID),
-  "Sempre permitir" passa a valer. A leitura do Keychain é feita fora da main thread.
-- A `libldap` do sistema é marcada como *deprecated* pela Apple (gera avisos de compilação), mas
-  continua presente e funcional. Ela fica só atrás do `LDAPConnection`, então dá para trocá-la no
-  futuro sem mexer no `LDAPCore` nem nas operações.
-
-## Ainda não implementado (em relação ao Directory Studio)
-
-configuração do ApacheDS, gravação de schema no formato do ApacheDS (`ou=schema`) e do Active Directory, ACIs do ApacheDS (ACIItem), editor de permissões do AD (`nTSecurityDescriptor`).
-
 ## Publicar uma nova versão
 
 As versões seguem `vMAIOR.MENOR.CORREÇÃO`, com sufixo para pré-releases (`v0.2.0-beta`, `v1.0.0-rc.1`).
